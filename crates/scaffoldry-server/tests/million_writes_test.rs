@@ -16,9 +16,9 @@
 //! 2. 100,000 rows are imported from a file (`import_run`)
 //! 3. a person trashes 200 records, one request each, and the retention job ages 100,000 more into trash and then destroys them (`purge_expired`)
 //!
-//! A conversion and a recalculation of a million rows take longer than a CI job may run, at the speed they have today. Each of the two
-//! is stopped after `BOX` through the cancel a person has, the rows it passed are checked in full, and the time for a million rows is
-//! worked out from its speed. A run that is faster than that finishes the job, and the same checks hold.
+//! A conversion and a recalculation of a million rows take about 223 s each since bulk writes phase 2 (about 42 and 24 minutes before). Each of the
+//! two is still stopped after `BOX` through the cancel a person has, so the CI job stays short. The rows it passed are checked in full, and
+//! the time for a million rows is worked out from its speed. A run that is faster than that finishes the job, and the same checks hold.
 //!
 //! Each prints the time, the rows a second, the batches and the cost in statements for each operation. Each asserts that every row
 //! was written exactly once and that history, index rows and values match. No timing is asserted: this phase reports. A defect that

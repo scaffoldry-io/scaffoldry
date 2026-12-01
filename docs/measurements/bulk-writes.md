@@ -146,3 +146,93 @@ For every operation the test asserted, and the run passed:
 - the import: 100,000 rows inserted, one `create` history entry for each
 - the retention job: every aged row is in trash with one history entry, then every trashed row is destroyed with its history, the certificate counts them, and every seeded row that is left has the index rows it had
 - the restart: the job finished on its second attempt, every row is a number at version 2, and history holds one entry for each of the 20,000 rows
+
+# Bulk writes at a million rows: phase 2
+
+Date: 2026-12-01. The same machine, the same database settings and the same two tests as phase 1. The tests are `million_writes_rewrite` and `million_writes_loads`. Each seeds 1,000,000 rows of 32 fields (5 indexed) and ran once, in a release build.
+
+What changed: `convert_field`, `recalc_field` and `import_run` write a page of rows in a few statements, through `scaffoldry_data::records::save_batch` and `insert_batch`. They write index rows only for the fields whose value changed. `import_run` also writes the index rows and formula values it left out before.
+
+- `million_writes_rewrite` took 1,405 s (23.4 minutes). It took 1,523 s in phase 1.
+- `million_writes_loads` took 1,298 s (21.6 minutes). It took 1,644 s in phase 1.
+
+Both passed. The seed took 247 s and 251 s. The `million-writes-loads` CI job took 42 min 53 s of its 45 minutes on `main`. This test is 346 s shorter here, so the job should take about 37 minutes. That is an estimate. Local times do not predict CI times. No timeout was changed.
+
+Nothing here is a limit. Phase 3 adds limits.
+
+## Before and after
+
+The numbers in brackets are phase 1. The cancelled runs are the first 150 s of the job, as in phase 1.
+
+| Job at 1,000,000 rows | Rows a second | Time for 1,000,000 rows | Slowest batch | Scans a row | Rows written a row |
+| --- | --- | --- | --- | --- | --- |
+| `convert_field` | 4,480 (396) | 223 s, projected (about 42 min) | 0.81 s (1.9 s) | 2.01 (16.05) | 2.00 (12.00) |
+| `recalc_field` | 4,502 (693) | 222 s, projected (about 24 min) | 1.41 s (2.1 s) | 2.02 (13.13) | 1.01 (11.02) |
+| `convert_field`, after a restart | 11,817 (644) | not projected | 0.10 s (0.9 s) | 2.22 (6.03) | 2.21 (2.00) |
+| `import_run`, 100,000 rows | 3,437 (679) | 29 s for 100,000 (147 s) | 0.81 s (2.1 s) | 11.01 (4.03) | 7.00 (2.00) |
+| `build_index` | 1,396 (1,331) | 716 s (751 s) | 2.5 s (2.3 s) | 2.01 (2.01) | 1.00 (1.00) |
+| `recompute_flags` | 2,805 (2,569) | 357 s (389 s) | 1.4 s (1.5 s) | 2.01 (2.01) | 1.00 (1.00) |
+| Label floor, one request | 7,232 (6,897) | 138 s (145 s) | not batched | 0.00 | 1.00 |
+| Retention, ages 100,000 rows into trash | 471 (321) | 212 s (311 s) | not batched | 13.05 | 7.02 |
+| Retention, destroys 100,000 rows | 9,682 (6,856) | 10 s (15 s) | 0.22 s (0.44 s) | 8.01 | 5.00 |
+
+What the counts say:
+
+- A conversion now writes 2 rows for each row it changes: the record and its history entry. Before it wrote 12. The ten index rows of fields that did not change are gone. The log written fell from 17,749 bytes a row to 7,007.
+- A recalculation writes 1 row for each row it changes, the record. The 1.01 includes the person's 200 updates. The job wrote no index row, because the formula field `calc` is not one of the five indexed fields. The 1,000 index rows written and deleted are the person's 200 updates. Before, it wrote 10 index rows for each row, for fields that had not changed.
+- `build_index`, `recompute_flags`, the label floor and the retention job did not change in this phase. The index build and the flag job already ran one read and one write for each batch. Their small differences are noise between two runs.
+- The import costs more statements and rows for each row than before, and runs five times faster. It now writes the five index rows for each row (500,000 in all) that it left out in phase 1.
+- Retention looks faster, and its first run still took 212 s in one transaction. The retention code did not change. The delete route took a median of 13.4 ms here and 26.5 ms in phase 1, and its code did not change either, so the machine was quieter. Do not read it as a gain.
+
+## A person's update while the recalculation ran
+
+| When | Updates | Median | p95 | Slowest |
+| --- | --- | --- | --- | --- |
+| alone, before the job (phase 1) | 200 | 24.8 ms | 30.0 ms | 37.4 ms |
+| while the job ran (phase 1) | 194 | 26.2 ms | 38.4 ms | 170.9 ms |
+| alone, before the job | 200 | 21.7 ms | 28.8 ms | 38.8 ms |
+| while the job ran | 193 | 24.4 ms | 44.3 ms | 401.5 ms |
+
+The 95th percentile is inside the 50 ms limit, with less room than before. The job writes 10 times as many rows a second, so a person's update waits behind a locked page more often. A page of 1,000 rows held its locks for up to 1.4 s, and the slowest update, 401.5 ms, was probably one that waited for such a page. This was not isolated. A smaller page for `recalc_field` would shorten the wait. It was not changed, because batch size belongs with the limits of phase 3.
+
+## The cutoff
+
+A conversion needs 223 s for a million rows, and a recalculation 222 s. The cutoff is 150 s, so each is still cut off about 73 s short. The cutoff stays at 150 s. Removing it adds about 144 s to `million_writes_rewrite`, to about 26 minutes here. With the 10-minute build that is about 36 minutes in CI, with 9 minutes of the 45 to spare. That is too little room to call comfortable on a runner that may be slower. Phase 3 can remove the cutoff once the CI time of the job is known.
+
+## Defects
+
+1. **Fixed.** `import_run` wrote rows with no index rows and no formula values. The route that queues it now puts the table's write context in the job's payload: its indexed fields, formulas, links, rollups and webhooks. The test asserts that all 100,000 imported rows have an index row for each of the five indexed fields and a formula value.
+2. **Remains.** The retention job ran twice again (attempts: 2). Its first run is one transaction of 212 s, longer than its 60 s lock. This phase does not touch it.
+
+## What the tests prove about the rules
+
+`bulk_writes_rules_test` makes the same edits to two groups of rows: one at a time through the API, and as one page through `update_records_in_tx`. It compares data, version, history, index rows, key rows, audience rows and the notice. It also checks a version that moved, a trashed row, a key another row holds, a unit that is not on the list, and a row that changes a link. `bulk_writes_phase2_test` runs the three jobs on a small table with a declared key, an audience field, a formula and indexed fields. It checks that only the changed fields' index rows are written, by the physical row of every index, key and audience row. `data_door_test` checks `save_batch` and `insert_batch` in the data crate.
+
+## The printed tables
+
+### `million_writes_rewrite`
+
+```
+| Operation | Rows | Total | Rows/s | Batches | Median batch | Slowest batch | Transactions/row | Scans/row | Rows written/row | WAL bytes/row |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| convert_preview of t1 (reads every row, writes none) | 1000000 | 3.2 s | 315496 | 31 | 100.5 ms | 100.9 ms | 0.00 | 0.00 | 0.00 | 0 |
+| convert_field: text to number (cancelled after 150.1 s) | 672500 | 150.1 s | 4480 | 1031 | 100.7 ms | 806.8 ms | 0.02 | 2.01 | 2.00 | 7007 |
+| recalc_field: formula rewritten (cancelled after 151.0 s) | 680000 | 151.0 s | 4502 | 677 | 201.1 ms | 1410.4 ms | 0.03 | 2.02 | 1.01 | 6733 |
+| build_index: one field, every row | 1000000 | 716.4 s | 1396 | 500 | 1711.5 ms | 2524.1 ms | 0.01 | 2.01 | 1.00 | 3134 |
+| convert_preview of t2 (reads every row, writes none) | 20000 | 0.3 s | 78383 | 2 | 100.7 ms | 100.7 ms | 0.01 | 0.00 | 0.00 | 0 |
+| convert_field of the second table, after a restart | 14500 | 1.2 s | 11817 | 12 | 100.5 ms | 100.8 ms | 0.02 | 2.22 | 2.21 | 4022 |
+```
+
+The restart window counts 16,000 row updates for 14,500 rows. The job is fast enough now that the killed runner is probably still finishing its last page when the count starts. The checks held: the job finished on its second attempt, every row is a number at version 2, and history holds 20,000 entries for 20,000 rows.
+
+### `million_writes_loads`
+
+```
+| Operation | Rows | Total | Rows/s | Batches | Median batch | Slowest batch | Transactions/row | Scans/row | Rows written/row | WAL bytes/row |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| label-floor route: protected category on every row (one request) | 1000000 | 138.3 s | 7232 | 1 | n/a | n/a | 0.00 | 0.00 | 1.00 | 5860 |
+| recompute_flags: raise the flag on every row | 1000000 | 356.5 s | 2805 | 500 | 606.3 ms | 1422.6 ms | 0.01 | 2.01 | 1.00 | 6078 |
+| import_run: 100,000 rows from a file | 100000 | 29.1 s | 3437 | 100 | 301.6 ms | 805.2 ms | 0.01 | 11.01 | 7.00 | 17796 |
+| purge_expired, first run: ages 100,000 rows into trash, in one transaction | 100000 | 212.4 s | 471 | 0 | n/a | n/a | 0.05 | 13.05 | 7.02 | 8226 |
+| purge_expired, second run: destroys 100,000 trashed rows | 100000 | 10.3 s | 9682 | 73 | 107.4 ms | 215.8 ms | 0.01 | 8.01 | 5.00 | 3944 |
+```
