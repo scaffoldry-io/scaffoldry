@@ -37,7 +37,7 @@ use axum::Router;
 use million::{db, db_url, manifest, seed_with, send, OWNER, ROWS, WORKSPACE};
 use scaffoldry_engine::{AppManifest, AppTable, FieldSpec, FieldType};
 use scaffoldry_server::build_app_with_state;
-use scaffoldry_server::jobs::{cancel_job, enqueue, get_job, JobConfig, JobRunner, JOB_KINDS};
+use scaffoldry_server::jobs::{cancel_job, enqueue, get_job, JobConfig, JobRunner, JobState, JOB_KINDS};
 use scaffoldry_server::purge::Policy;
 use scaffoldry_server::service::identity::issue_test_token_and_user;
 use scaffoldry_server::state::ServerState;
@@ -405,7 +405,7 @@ impl World {
     {
         let before = settled_stats(false);
         let started = Instant::now();
-        let runner = JobRunner::start(&self.state.repository, JOB_KINDS, fast()).expect("the runner");
+        let runner = JobRunner::start(&self.state.repository, JOB_KINDS, JobConfig { state: Some(JobState(self.state.clone())), ..fast() }).expect("the runner");
         let watch = Watch::start(job, progress);
         let finished = watch.done.clone();
         let cancel = boxed.map(|limit| {
@@ -683,7 +683,7 @@ async fn million_writes_rewrite() {
     w.preview("t2", RESTART).await;
     w.approve(|m| m.tables[1].fields.iter_mut().find(|f| f.name == "code").unwrap().field_type = FieldType::Number, "second table code is a number").await;
     let job = w.job_of("convert_field", "t2");
-    let first_runner = JobRunner::start(&w.state.repository, JOB_KINDS, fast()).expect("the runner");
+    let first_runner = JobRunner::start(&w.state.repository, JOB_KINDS, JobConfig { state: Some(JobState(w.state.clone())), ..fast() }).expect("the runner");
     let started = Instant::now();
     let stopped_at = loop {
         let done: i64 = db(move |c| c.query_one("SELECT progress_done FROM jobs WHERE id = $1", &[&job]).unwrap().get(0));

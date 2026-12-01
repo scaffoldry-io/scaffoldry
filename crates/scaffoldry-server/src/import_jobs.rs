@@ -918,23 +918,14 @@ fn new_record(app_slug: &str, caller: &str, data: Value) -> DatasetRecord {
     }
 }
 
-/// The write context of an import: what a request that creates a record into this table would carry (its indexed fields, its stored
-/// formulas, its links, its rollups and the webhooks it matches). The route that queues the job reads it from the live app and
-/// puts it in the payload as `write`. A job queued without it writes as it did before: no index rows and no formula values.
-fn write_ctx_of(payload: &Value, caller: &str) -> WriteCtx {
-    let mut ctx = WriteCtx::new(caller, ActorKind::Import);
-    let Some(w) = payload.get("write") else { return ctx };
-    fn get<T: serde::de::DeserializeOwned + Default>(w: &Value, key: &str) -> T {
-        w.get(key).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+/// The write context of an import: what a request that creates a record into this table carries (its indexed fields, its stored
+/// formulas, its links, its rollups and the webhooks it matches). It is read from the live app each time a page is written, so a
+/// webhook turned off or an index dropped after the import was queued is not used. A job with no server state writes as before.
+fn write_ctx_of(ctx: &JobCtx, app_slug: &str, table_id: &str, caller: &str) -> WriteCtx {
+    match ctx.state() {
+        Some(state) => crate::service::history::ctx_for(caller, ActorKind::Import, app_slug, &json!({ "_table_id": table_id }), state),
+        None => WriteCtx::new(caller, ActorKind::Import),
     }
-    ctx.computed_fields = get(w, "computed_fields");
-    ctx.index_fields = get(w, "index_fields");
-    ctx.links = get(w, "links");
-    ctx.computed = get(w, "computed");
-    ctx.formulas = get(w, "formulas");
-    ctx.calc = std::sync::Arc::new(get(w, "calc"));
-    ctx.webhooks = std::sync::Arc::new(get::<Vec<scaffoldry_engine::Webhook>>(w, "webhooks"));
-    ctx
 }
 
 /// Job: import_run
@@ -1068,7 +1059,7 @@ pub fn import_run(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
         let batch_slice = rows[processed_rows..batch_end].to_vec();
         let batch_id = Uuid::new_v4();
 
-        let mut write_ctx = write_ctx_of(&payload, caller_eppn);
+        let mut write_ctx = write_ctx_of(ctx, app_slug, &table.id, caller_eppn);
         write_ctx.batch_id = batch_id;
 
         let b_headers = headers.clone();

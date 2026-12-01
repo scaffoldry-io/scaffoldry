@@ -314,20 +314,6 @@ async fn run_import(
         job_payload["mapping"] = mapping_val;
     }
     attach_unit_column(&state, &user, &slug, id, &mut job_payload);
-    // What a request that creates a record into the table carries, so the imported rows get their index rows and formula values.
-    let target = job_payload
-        .get("mapping")
-        .and_then(|m| m.get("target_table").or_else(|| m.get("target_table_id")))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| state.repository.get_import(&slug, id).ok().flatten().and_then(|i| i.target_table_id));
-    if let Some(target) = target {
-        let c = crate::service::history::ctx_for(&user.eppn, crate::repository::ActorKind::Import, &slug, &json!({ "_table_id": target }), &state);
-        job_payload["write"] = json!({
-            "computed_fields": c.computed_fields, "index_fields": c.index_fields, "links": c.links, "computed": c.computed,
-            "formulas": c.formulas, "calc": &*c.calc, "webhooks": &*c.webhooks,
-        });
-    }
 
     let job_id = crate::jobs::enqueue(
         &state.repository,

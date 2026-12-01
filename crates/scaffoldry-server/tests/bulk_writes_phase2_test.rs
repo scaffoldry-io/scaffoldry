@@ -11,7 +11,7 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use scaffoldry_server::build_app_with_state;
-use scaffoldry_server::jobs::{get_job, JobConfig, JobRunner, JOB_KINDS};
+use scaffoldry_server::jobs::{get_job, JobConfig, JobRunner, JobState, JOB_KINDS};
 use scaffoldry_server::service::identity::issue_test_token_and_user;
 use scaffoldry_server::state::ServerState;
 use serde_json::{json, Value};
@@ -150,7 +150,7 @@ async fn approve(w: &World, m: Value, summary: &str) {
 
 /// Approves a change with a runner going, since an approval may wait for a snapshot job, and waits for the job it queues.
 async fn approve_and_run(w: &World, m: Value, summary: &str, kind: &str) -> scaffoldry_server::jobs::Job {
-    let runner = JobRunner::start(&w.state.repository, JOB_KINDS, fast()).unwrap();
+    let runner = JobRunner::start(&w.state.repository, JOB_KINDS, JobConfig { state: Some(JobState(w.state.clone())), ..fast() }).unwrap();
     approve(w, m, summary).await;
     let (slug, k) = (w.slug.clone(), kind.to_string());
     let deadline = Instant::now() + Duration::from_secs(120);
@@ -237,7 +237,7 @@ async fn import(w: &World, csv: &str, accept_errors: bool) -> scaffoldry_server:
     let (s, body) = rest(&w.app, "POST", &uri, &w.owner, Some(mapping)).await;
     assert!(s.is_success(), "{s} {body}");
     let job_id: uuid::Uuid = body["job_id"].as_str().unwrap().parse().unwrap();
-    let runner = JobRunner::start(&w.state.repository, JOB_KINDS, fast()).unwrap();
+    let runner = JobRunner::start(&w.state.repository, JOB_KINDS, JobConfig { state: Some(JobState(w.state.clone())), ..fast() }).unwrap();
     let job = wait_for_job(w, job_id);
     runner.stop();
     job
