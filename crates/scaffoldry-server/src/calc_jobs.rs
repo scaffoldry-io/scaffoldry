@@ -573,15 +573,16 @@ pub fn convert_select_options(ctx: &JobCtx, payload: Value) -> Result<Value, Job
                 .with_client(move |c| {
                     let mut tx = c.transaction()?;
                     let rows = tx.query(
-                        "SELECT id, data FROM dataset_records                          WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL                            AND ($3::text IS NULL OR id > $3)                          ORDER BY id LIMIT $4 FOR UPDATE",
+                        "SELECT id, data, version FROM dataset_records                          WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL                            AND ($3::text IS NULL OR id > $3)                          ORDER BY id LIMIT $4 FOR UPDATE",
                         &[&a, &t, &from_id, &100i64],
                     )?;
                     let mut last: Option<String> = None;
                     let mut batch_conv = 0i64;
                     let mut batch_blank = 0i64;
+                    let mut edits: Vec<RowEdit> = Vec::new();
 
                     for row in &rows {
-                        let (id, data): (String, Value) = (row.get(0), row.get(1));
+                        let (id, data, version): (String, Value, i32) = (row.get(0), row.get(1), row.get(2));
                         last = Some(id.clone());
                         let mut new_data = data.clone();
                         let mut changed = false;
@@ -648,9 +649,11 @@ pub fn convert_select_options(ctx: &JobCtx, payload: Value) -> Result<Value, Job
                         }
 
                         if changed {
-                            crate::repository::update_record_in_tx(&mut tx, &a, &id, &new_data, None, &w)?;
+                            edits.push(RowEdit { id, version, old: data, new: new_data, expected_version: None });
                         }
                     }
+                    // The page is written in a few statements, with a new version and a history entry for each changed row.
+                    update_records_in_tx(&mut tx, &a, &t, edits, Mode::Record, &w)?;
                     tx.commit()?;
                     Ok((last, rows.len() as i64, batch_conv, batch_blank))
                 })
