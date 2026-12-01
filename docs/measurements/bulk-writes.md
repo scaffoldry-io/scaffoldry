@@ -201,7 +201,7 @@ A conversion needs 223 s for a million rows, and a recalculation 222 s. The cuto
 
 ## Defects
 
-1. **Fixed.** `import_run` wrote rows with no index rows and no formula values. The route that queues it now puts the table's write context in the job's payload: its indexed fields, formulas, links, rollups and webhooks. The test asserts that all 100,000 imported rows have an index row for each of the five indexed fields and a formula value.
+1. **Fixed.** `import_run` wrote rows with no index rows and no formula values. The job now reads the table's write context from the live app for each page, as a request does: its indexed fields, formulas, links, rollups and webhooks. The test asserts that all 100,000 imported rows have an index row for each of the five indexed fields and a formula value.
 2. **Remains.** The retention job ran twice again (attempts: 2). Its first run is one transaction of 212 s, longer than its 60 s lock. This phase does not touch it.
 
 ## What the tests prove about the rules
