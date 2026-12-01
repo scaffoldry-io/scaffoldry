@@ -87,6 +87,22 @@ Two defects came out of the checks, and no product code was changed. `import_run
 
 The bulk jobs move to it one by one, each with its phase 1 number before and after. The single-row path stays as it is.
 
+### Phase 2 is done
+
+Measured on 2026-12-01 at 1,000,000 rows in a release build. The tables are in `docs/measurements/bulk-writes.md`.
+
+`scaffoldry_data::records::save_batch` and `insert_batch` write a page of rows in a few statements. The server's `repository_batch` calls them for `convert_field`, `recalc_field` and `import_run`. They keep the rules of the single-row write: the version check, the skip of a write that changes nothing, the stored formulas, one history entry in the job's batch, the notice and the webhooks, the key, the unit column and the audience rows. A row that changes a link, a table with rollups, and a row that moves table still go through the single-row write.
+
+| Job at 1,000,000 rows | Rows a second | Before | Scans a row | Rows written a row | Slowest batch |
+| --- | --- | --- | --- | --- | --- |
+| `convert_field` | 4,480 | 396 | 2.01 (16.05) | 2.00 (12.00) | 0.81 s (1.9 s) |
+| `recalc_field` | 4,502 | 693 | 2.02 (13.13) | 1.01 (11.02) | 1.41 s (2.1 s) |
+| `import_run`, 100,000 rows | 3,437 | 679 | 11.01 (4.03) | 7.00 (2.00) | 0.81 s (2.1 s) |
+
+A conversion or a recalculation of a million rows now takes about 3.7 minutes, down from 42 and 24. An import of 100,000 rows takes 29 s, inside the proposed minute. Both are still cut off at 150 s in the test, so the job stays short. Convert and recalculate meet the proposed 3,500 rows a second. The import is at 3,437 and meets its own target of a minute for 100,000 rows. The import writes more rows a row than before because it now writes the five index rows it left out. Phase 1 defect 1 is fixed, and the test asserts it.
+
+The index build and the flag job were already one read and one write for each batch, so they did not move. Their cost is the size of the table. They run at 1,396 and 2,805 rows a second, which takes 12 and 6 minutes. Both miss the proposed 5 minutes, so phase 3 needs a decision on them before it adds limits. The retention job is not touched, and defect 2 remains.
+
 ## Phase 3 — the limits
 
 Once phase 2 has numbers, the limits in "The targets" are added to `million_writes`. A run that passes them is recorded in `docs/measurements/`.

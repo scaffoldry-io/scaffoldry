@@ -16,13 +16,13 @@
 //! 2. 100,000 rows are imported from a file (`import_run`)
 //! 3. a person trashes 200 records, one request each, and the retention job ages 100,000 more into trash and then destroys them (`purge_expired`)
 //!
-//! A conversion and a recalculation of a million rows take longer than a CI job may run, at the speed they have today. Each of the two
-//! is stopped after `BOX` through the cancel a person has, the rows it passed are checked in full, and the time for a million rows is
-//! worked out from its speed. A run that is faster than that finishes the job, and the same checks hold.
+//! A conversion and a recalculation of a million rows take about 223 s each since bulk writes phase 2 (about 42 and 24 minutes before). Each of the
+//! two is still stopped after `BOX` through the cancel a person has, so the CI job stays short. The rows it passed are checked in full, and
+//! the time for a million rows is worked out from its speed. A run that is faster than that finishes the job, and the same checks hold.
 //!
 //! Each prints the time, the rows a second, the batches and the cost in statements for each operation. Each asserts that every row
 //! was written exactly once and that history, index rows and values match. No timing is asserted: this phase reports. A defect that
-//! the checks find is printed as a `DEFECT` line, and the phase that fixes it turns the line into an assertion.
+//! the checks find is printed as a `DEFECT` line, and the phase that fixes it turns the line into an assertion. The import defect is an assertion now (bulk writes phase 2). The retention defect is still a line.
 //!
 //! Statements are counted from the database's own counters, because `pg_stat_statements` needs `shared_preload_libraries` and the
 //! CI database does not load it. Each run reads `pg_stat_database` (transactions), `pg_stat_user_tables` (rows inserted, updated and
@@ -37,7 +37,7 @@ use axum::Router;
 use million::{db, db_url, manifest, seed_with, send, OWNER, ROWS, WORKSPACE};
 use scaffoldry_engine::{AppManifest, AppTable, FieldSpec, FieldType};
 use scaffoldry_server::build_app_with_state;
-use scaffoldry_server::jobs::{cancel_job, enqueue, get_job, JobConfig, JobRunner, JOB_KINDS};
+use scaffoldry_server::jobs::{cancel_job, enqueue, get_job, JobConfig, JobRunner, JobState, JOB_KINDS};
 use scaffoldry_server::purge::Policy;
 use scaffoldry_server::service::identity::issue_test_token_and_user;
 use scaffoldry_server::state::ServerState;
@@ -405,7 +405,7 @@ impl World {
     {
         let before = settled_stats(false);
         let started = Instant::now();
-        let runner = JobRunner::start(&self.state.repository, JOB_KINDS, fast()).expect("the runner");
+        let runner = JobRunner::start(&self.state.repository, JOB_KINDS, JobConfig { state: Some(JobState(self.state.clone())), ..fast() }).expect("the runner");
         let watch = Watch::start(job, progress);
         let finished = watch.done.clone();
         let cancel = boxed.map(|limit| {
@@ -683,7 +683,7 @@ async fn million_writes_rewrite() {
     w.preview("t2", RESTART).await;
     w.approve(|m| m.tables[1].fields.iter_mut().find(|f| f.name == "code").unwrap().field_type = FieldType::Number, "second table code is a number").await;
     let job = w.job_of("convert_field", "t2");
-    let first_runner = JobRunner::start(&w.state.repository, JOB_KINDS, fast()).expect("the runner");
+    let first_runner = JobRunner::start(&w.state.repository, JOB_KINDS, JobConfig { state: Some(JobState(w.state.clone())), ..fast() }).expect("the runner");
     let started = Instant::now();
     let stopped_at = loop {
         let done: i64 = db(move |c| c.query_one("SELECT progress_done FROM jobs WHERE id = $1", &[&job]).unwrap().get(0));
@@ -831,11 +831,8 @@ async fn million_writes_loads() {
     }
     let no_calc = w.count("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND table_id = 't1' AND created_by IS NOT NULL AND data->'calc' IS NULL");
     println!("million_writes: imported rows with no value in the formula field: {no_calc} of {IMPORT}");
-    if missing_index > 0 || no_calc > 0 {
-        w.notes.push(format!(
-            "DEFECT: import_run writes rows with no index rows ({missing_index} missing over five fields, for {IMPORT} rows) and no formula value ({no_calc} rows), because its write context names neither index fields nor formulas."
-        ));
-    }
+    assert_eq!(missing_index, 0, "every imported row has an index row for each of the five indexed fields, holding its value");
+    assert_eq!(no_calc, 0, "every imported row holds the value of the formula field");
     w.ops.push(op);
 
     // 3. A person trashes records one request at a time. The retention job ages 100,000 more into trash, the way a policy with a

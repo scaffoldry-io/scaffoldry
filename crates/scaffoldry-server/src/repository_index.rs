@@ -42,6 +42,14 @@ fn rows_of(record_id: &str, data: &Value, fields: &[FieldSpec]) -> Vec<Row> {
     out
 }
 
+/// The index rows one field of a record asks for, as the data door stores them. A batch write names them for the fields that changed.
+pub(crate) fn rows_for_field(record_id: &str, data: &Value, field: &FieldSpec) -> Vec<(String, scaffoldry_data::index::IndexRow)> {
+    rows_of(record_id, data, std::slice::from_ref(field))
+        .into_iter()
+        .map(|r| (r.record_id, scaffoldry_data::index::IndexRow { field: r.field, ord: r.ord, num: r.cols.0, txt: r.cols.1, ts: r.cols.2 }))
+        .collect()
+}
+
 fn insert_rows(tx: &mut postgres::Transaction<'_>, app_slug: &str, table_id: &str, rows: &[Row]) -> Result<(), postgres::Error> {
     let rows: Vec<(String, scaffoldry_data::index::IndexRow)> = rows
         .iter()

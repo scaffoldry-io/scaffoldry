@@ -33,3 +33,15 @@ pub fn write<C: GenericClient>(tx: &mut C, app_slug: &str, table_id: &str, recor
     units::write_with(tx, unit.as_ref(), record_id, data)?;
     audience::write_with(tx, aud.as_ref(), app_slug, table_id, record_id, data)
 }
+
+/// [`write`] for a batch of rows of one table, after one read of the table's rules. Each row is `(id, old, new)`, with `old` of
+/// `None` for a new row. A row's key, unit column and audience rows are written only when what they are made from changed.
+pub fn write_batch<C: GenericClient>(tx: &mut C, app_slug: &str, table_id: &str, rows: &[(&str, Option<&Value>, &Value)]) -> Result<(), postgres::Error> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let (key, unit, aud) = for_table(tx, app_slug, table_id)?;
+    keys::write_batch(tx, key.as_ref(), app_slug, table_id, rows)?;
+    units::write_batch(tx, unit.as_ref(), rows)?;
+    audience::write_batch(tx, aud.as_ref(), app_slug, table_id, rows)
+}

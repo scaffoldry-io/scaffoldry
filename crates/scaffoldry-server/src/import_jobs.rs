@@ -904,6 +904,30 @@ pub fn import_validate(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> 
     ctx.result(result)
 }
 
+/// A new record as an import makes it.
+fn new_record(app_slug: &str, caller: &str, data: Value) -> DatasetRecord {
+    DatasetRecord {
+        id: format!("rec_{}", &Uuid::new_v4().to_string().replace('-', "")[..16]),
+        app_slug: app_slug.to_string(),
+        data,
+        ceds_mapping: json!({}),
+        is_ferpa_sensitive: false,
+        created_by: Some(caller.to_string()),
+        version: 1,
+        created_at: Utc::now().to_rfc3339(),
+    }
+}
+
+/// The write context of an import: what a request that creates a record into this table carries (its indexed fields, its stored
+/// formulas, its links, its rollups and the webhooks it matches). It is read from the live app each time a page is written, so a
+/// webhook turned off or an index dropped after the import was queued is not used. A job with no server state writes as before.
+fn write_ctx_of(ctx: &JobCtx, app_slug: &str, table_id: &str, caller: &str) -> WriteCtx {
+    match ctx.state() {
+        Some(state) => crate::service::history::ctx_for(caller, ActorKind::Import, app_slug, &json!({ "_table_id": table_id }), state),
+        None => WriteCtx::new(caller, ActorKind::Import),
+    }
+}
+
 /// Job: import_run
 pub fn import_run(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
     let import_id = payload.get("import_id")
@@ -1035,7 +1059,7 @@ pub fn import_run(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
         let batch_slice = rows[processed_rows..batch_end].to_vec();
         let batch_id = Uuid::new_v4();
 
-        let mut write_ctx = WriteCtx::new(caller_eppn, ActorKind::Import);
+        let mut write_ctx = write_ctx_of(ctx, app_slug, &table.id, caller_eppn);
         write_ctx.batch_id = batch_id;
 
         let b_headers = headers.clone();
@@ -1063,6 +1087,8 @@ pub fn import_run(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
             let mut rejected = Vec::new();
             let mut flagged: Vec<crate::content_scan::Hit> = Vec::new();
             let mut units_seen: HashMap<String, Option<String>> = HashMap::new();
+            // The new rows of the page that a person's mapping gave no match column: (row number, the file's row, the record).
+            let mut pending: Vec<(usize, Vec<String>, DatasetRecord)> = Vec::new();
 
             for (offset, row) in batch_slice.iter().enumerate() {
                 let row_num = b_processed_offset + offset + 1;
@@ -1203,6 +1229,13 @@ pub fn import_run(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
                 row_data.insert("table_id".to_string(), Value::String(b_table.id.clone()));
                 let final_data = Value::Object(row_data);
 
+                // With no column to match on, every row is new and nothing reads what an earlier row of the page wrote, so
+                // the page is written together after the loop.
+                if b_upsert_key.is_none() {
+                    pending.push((row_num, row.clone(), new_record(&b_app_slug, &b_caller_eppn, final_data)));
+                    continue;
+                }
+
                 let mut existing_rec_id: Option<String> = None;
                 if let (Some(spec), Some(_)) = (&declared_key, &b_upsert_key) {
                     if let Some(text) = scaffoldry_data::keys::key_text(&final_data, spec) {
@@ -1226,16 +1259,7 @@ pub fn import_run(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
                     if let Some(rec_id) = &existing_rec_id {
                         crate::repository::update_record_in_tx(t, &b_app_slug, rec_id, &final_data, None, &write_ctx).map(|_| ())
                     } else {
-                        let rec = DatasetRecord {
-                            id: format!("rec_{}", &Uuid::new_v4().to_string().replace('-', "")[..16]),
-                            app_slug: b_app_slug.clone(),
-                            data: final_data.clone(),
-                            ceds_mapping: json!({}),
-                            is_ferpa_sensitive: false,
-                            created_by: Some(b_caller_eppn.clone()),
-                            version: 1,
-                            created_at: Utc::now().to_rfc3339(),
-                        };
+                        let rec = new_record(&b_app_slug, &b_caller_eppn, final_data.clone());
                         crate::repository::insert_record_in_tx(t, &rec, &write_ctx)
                     }
                 };
@@ -1262,6 +1286,40 @@ pub fn import_run(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
                             return Err(crate::repository::RepositoryError::Conflict(format!("Row {}: {}", row_num, scaffoldry_data::keys::TAKEN)));
                         }
                         rejected.push((row.clone(), scaffoldry_data::keys::TAKEN.to_string()));
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+
+            // The new rows are written in a few statements. A key that another row holds refuses the whole page, which is then
+            // written again one row at a time, each in a savepoint, so that row is refused alone, as it always was.
+            if !pending.is_empty() {
+                let recs: Vec<DatasetRecord> = pending.iter().map(|(_, _, r)| r.clone()).collect();
+                let mut page = tx.transaction()?;
+                match crate::repository_batch::insert_records_in_tx(&mut page, &b_table.id, &recs, &write_ctx) {
+                    Ok(()) => {
+                        page.commit()?;
+                        created += recs.len();
+                    }
+                    Err(e) if scaffoldry_data::keys::is_taken(&e) => {
+                        drop(page);
+                        for (row_num, row, rec) in &pending {
+                            let mut sp = tx.transaction()?;
+                            let r = crate::repository::insert_record_in_tx(&mut sp, rec, &write_ctx);
+                            if r.is_ok() {
+                                sp.commit()?;
+                            }
+                            match r {
+                                Ok(()) => created += 1,
+                                Err(e) if scaffoldry_data::keys::is_taken(&e) => {
+                                    if !b_accept_errors {
+                                        return Err(crate::repository::RepositoryError::Conflict(format!("Row {}: {}", row_num, scaffoldry_data::keys::TAKEN)));
+                                    }
+                                    rejected.push((row.clone(), scaffoldry_data::keys::TAKEN.to_string()));
+                                }
+                                Err(e) => return Err(e.into()),
+                            }
+                        }
                     }
                     Err(e) => return Err(e.into()),
                 }

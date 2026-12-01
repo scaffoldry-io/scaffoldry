@@ -288,7 +288,7 @@ fn only_the_sync_writes_dataset_records() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut syncs = Vec::new();
     let mut writers = Vec::new();
-    let writer_calls = ["insert_record_in_tx(", "update_record_in_tx(", "delete_record_in_tx(", "restore_record_in_tx(", ".insert_record(", ".save_record_checked(", ".delete_record_checked("];
+    let writer_calls = ["insert_record_in_tx(", "update_record_in_tx(", "delete_record_in_tx(", "restore_record_in_tx(", ".insert_record(", ".save_record_checked(", ".delete_record_checked(", "update_records_in_tx(", "insert_records_in_tx("];
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
@@ -330,6 +330,7 @@ fn only_the_sync_writes_dataset_records() {
         "state.rs",
         "service/tools.rs",
         // Helpers the guarded services call, and the two that write into apps of their own: synthetic data and trials.
+        "repository_batch.rs",
         "repository_timers.rs",
         "repository_trash.rs",
         "repository_undo.rs",

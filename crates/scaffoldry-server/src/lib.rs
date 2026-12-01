@@ -45,6 +45,7 @@ pub mod repository_access_requests;
 pub mod repository_library;
 pub mod repository_supervision;
 pub mod repository_calc;
+pub mod repository_batch;
 pub mod repository_index;
 pub mod repository_links;
 pub mod repository_audit;

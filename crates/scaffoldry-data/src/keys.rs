@@ -96,6 +96,38 @@ pub fn write_with<C: GenericClient>(tx: &mut C, spec: Option<&KeySpec>, app_slug
     Ok(())
 }
 
+/// [`write_with`] for a batch: `(id, old, new)` for each row, `old` being `None` for a new row. A row whose key text did not change is not
+/// written. A row that lost its key gives it up, and any other row takes its key text in one statement, so a key another row holds
+/// raises the same unique violation.
+pub fn write_batch<C: GenericClient>(tx: &mut C, spec: Option<&KeySpec>, app_slug: &str, table_id: &str, rows: &[(&str, Option<&Value>, &Value)]) -> Result<(), postgres::Error> {
+    let Some(spec) = spec else { return Ok(()) };
+    let (mut gone, mut take_ids, mut take_texts): (Vec<&str>, Vec<&str>, Vec<String>) = (Vec::new(), Vec::new(), Vec::new());
+    for (id, old, new) in rows {
+        let (before, after) = (old.and_then(|o| key_text(o, spec)), key_text(new, spec));
+        if before == after {
+            continue;
+        }
+        match after {
+            Some(text) => {
+                take_ids.push(id);
+                take_texts.push(text);
+            }
+            None => gone.push(id),
+        }
+    }
+    if !gone.is_empty() {
+        tx.execute("DELETE FROM record_keys WHERE record_id = ANY($1)", &[&gone])?;
+    }
+    if !take_ids.is_empty() {
+        tx.execute(
+            "INSERT INTO record_keys (app_slug, table_id, key_text, record_id) SELECT $1, $2, u.k, u.r FROM unnest($3::text[], $4::text[]) AS u(k, r) \
+             ON CONFLICT (record_id) DO UPDATE SET app_slug = EXCLUDED.app_slug, table_id = EXCLUDED.table_id, key_text = EXCLUDED.key_text",
+            &[&app_slug, &table_id, &take_texts, &take_ids],
+        )?;
+    }
+    Ok(())
+}
+
 /// Frees a record's key. A trashed record holds none.
 pub fn clear<C: GenericClient>(tx: &mut C, record_id: &str) -> Result<(), postgres::Error> {
     tx.execute("DELETE FROM record_keys WHERE record_id = $1", &[&record_id])?;

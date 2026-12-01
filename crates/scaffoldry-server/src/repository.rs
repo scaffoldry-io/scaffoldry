@@ -1206,7 +1206,7 @@ fn new_record<'a>(rec: &'a DatasetRecord, table: &'a str) -> scaffoldry_data::re
     }
 }
 
-fn table_id_of(data: &Value) -> String {
+pub(crate) fn table_id_of(data: &Value) -> String {
     data.get("_table_id")
         .and_then(|v| v.as_str())
         .unwrap_or("")

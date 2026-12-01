@@ -50,3 +50,17 @@ pub fn delete_for_table<C: GenericClient>(tx: &mut C, app_slug: &str, table_id: 
     tx.execute("DELETE FROM record_index WHERE app_slug = $1 AND table_id = $2", &[&app_slug, &table_id])?;
     Ok(())
 }
+
+/// Clears the index rows of the named `(record, field)` pairs, and inserts `rows`, in two statements. A pair that is not named
+/// keeps its rows, and so is not written.
+pub fn replace_fields<C: GenericClient>(tx: &mut C, app_slug: &str, table_id: &str, clear: &[(String, String)], rows: &[(String, IndexRow)]) -> Result<(), postgres::Error> {
+    if !clear.is_empty() {
+        let records: Vec<&str> = clear.iter().map(|(r, _)| r.as_str()).collect();
+        let fields: Vec<&str> = clear.iter().map(|(_, f)| f.as_str()).collect();
+        tx.execute(
+            "DELETE FROM record_index i USING unnest($1::text[], $2::text[]) AS u(r, f) WHERE i.record_id = u.r AND i.field = u.f",
+            &[&records, &fields],
+        )?;
+    }
+    insert_rows(tx, app_slug, table_id, rows)
+}
