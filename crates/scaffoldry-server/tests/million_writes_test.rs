@@ -22,7 +22,7 @@
 //!
 //! Each prints the time, the rows a second, the batches and the cost in statements for each operation. Each asserts that every row
 //! was written exactly once and that history, index rows and values match. No timing is asserted: this phase reports. A defect that
-//! the checks find is printed as a `DEFECT` line, and the phase that fixes it turns the line into an assertion.
+//! the checks find is printed as a `DEFECT` line, and the phase that fixes it turns the line into an assertion. The import defect is an assertion now (bulk writes phase 2). The retention defect is still a line.
 //!
 //! Statements are counted from the database's own counters, because `pg_stat_statements` needs `shared_preload_libraries` and the
 //! CI database does not load it. Each run reads `pg_stat_database` (transactions), `pg_stat_user_tables` (rows inserted, updated and
@@ -831,11 +831,8 @@ async fn million_writes_loads() {
     }
     let no_calc = w.count("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND table_id = 't1' AND created_by IS NOT NULL AND data->'calc' IS NULL");
     println!("million_writes: imported rows with no value in the formula field: {no_calc} of {IMPORT}");
-    if missing_index > 0 || no_calc > 0 {
-        w.notes.push(format!(
-            "DEFECT: import_run writes rows with no index rows ({missing_index} missing over five fields, for {IMPORT} rows) and no formula value ({no_calc} rows), because its write context names neither index fields nor formulas."
-        ));
-    }
+    assert_eq!(missing_index, 0, "every imported row has an index row for each of the five indexed fields, holding its value");
+    assert_eq!(no_calc, 0, "every imported row holds the value of the formula field");
     w.ops.push(op);
 
     // 3. A person trashes records one request at a time. The retention job ages 100,000 more into trash, the way a policy with a

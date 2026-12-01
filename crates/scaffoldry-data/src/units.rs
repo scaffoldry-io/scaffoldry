@@ -128,6 +128,30 @@ pub fn write_with<C: GenericClient>(tx: &mut C, spec: Option<&UnitSpec>, record_
     Ok(())
 }
 
+/// [`write_with`] for a batch: `(id, old, new)` for each row, `old` being `None` for a new row. The database function runs for the rows
+/// whose unit value changed, in one statement, and refuses a value that is not on the list as a single write does.
+pub fn write_batch<C: GenericClient>(tx: &mut C, spec: Option<&UnitSpec>, rows: &[(&str, Option<&Value>, &Value)]) -> Result<(), postgres::Error> {
+    let Some(spec) = spec else { return Ok(()) };
+    let (mut ids, mut units, mut raws): (Vec<&str>, Vec<Option<Uuid>>, Vec<Option<String>>) = (Vec::new(), Vec::new(), Vec::new());
+    for (id, old, new) in rows {
+        let raw = raw_of(new.get(&spec.field));
+        if old.is_some_and(|o| raw_of(o.get(&spec.field)) == raw) {
+            continue;
+        }
+        ids.push(id);
+        units.push(raw.as_deref().and_then(|r| Uuid::parse_str(r).ok()));
+        raws.push(raw);
+    }
+    if ids.is_empty() {
+        return Ok(());
+    }
+    tx.execute(
+        "SELECT set_record_unit_checked(u.r, u.u, u.w, $4, $5, $6) FROM unnest($1::text[], $2::uuid[], $3::text[]) AS u(r, u, w)",
+        &[&ids, &units, &raws, &spec.hierarchy, &spec.field, &spec.required],
+    )?;
+    Ok(())
+}
+
 /// Names a unit column, or takes it away with `None`, and copies the unit of every live row to match. A row whose value is
 /// not a unit of the hierarchy blocks it: nothing is kept that matters, and the ids of those rows come back (at most
 /// [`MAX_LISTED`]) for the caller to roll back and report. The column of a table that no longer names one is cleared.

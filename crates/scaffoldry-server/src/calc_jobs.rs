@@ -3,6 +3,7 @@
 
 use crate::jobs::{JobCtx, JobError};
 use crate::repository::WriteCtx;
+use crate::repository_batch::{update_records_in_tx, Mode, RowEdit};
 use crate::repository_links::{recompute_owners, ComputedSpec, TableCalc, INLINE_OWNERS};
 use scaffoldry_engine::recalc::{convert_value, Converted};
 use scaffoldry_engine::FieldType;
@@ -126,13 +127,14 @@ pub fn recalc_field(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
             .with_client(move |c| {
                 let mut tx = c.transaction()?;
                 let rows = tx.query(
-                    "SELECT id, data FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL AND ($3::text IS NULL OR id > $3) \
+                    "SELECT id, data, version FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL AND ($3::text IS NULL OR id > $3) \
                      ORDER BY id LIMIT $4 FOR UPDATE",
                     &[&a, &t, &from, &FIELD_BATCH],
                 )?;
                 let mut last: Option<String> = None;
+                let mut edits: Vec<RowEdit> = Vec::new();
                 for row in &rows {
-                    let (id, data): (String, Value) = (row.get(0), row.get(1));
+                    let (id, data, version): (String, Value, i32) = (row.get(0), row.get(1), row.get(2));
                     let mut new = data.clone();
                     for field in &fields {
                         if let Some((_, expression)) = formulas.iter().find(|(f, _)| f == field) {
@@ -153,11 +155,15 @@ pub fn recalc_field(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
                         }
                     }
                     if new != data {
-                        crate::repository::set_record_data_in_tx(&mut tx, &a, &id, &new)?;
-                        crate::repository_index::write_record_index(&mut tx, &a, &t, &id, &new, &index_fields)?;
+                        edits.push(RowEdit { id: id.clone(), version, old: data, new, expected_version: None });
                     }
                     last = Some(id);
                 }
+                // The page is written in a few statements: the data, and the index rows of the fields whose value changed. A stored
+                // value is written again as it is, so the version stays and no history entry is made.
+                let mut stored = WriteCtx::system("recalc_field");
+                stored.index_fields = index_fields;
+                update_records_in_tx(&mut tx, &a, &t, edits, Mode::Stored, &stored)?;
                 tx.commit()?;
                 Ok((last, rows.len() as i64))
             })
@@ -277,13 +283,14 @@ pub fn convert_field(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
             .with_client(move |c| {
                 let mut tx = c.transaction()?;
                 let rows = tx.query(
-                    "SELECT id, data FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL AND ($3::text IS NULL OR id > $3) \
+                    "SELECT id, data, version FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL AND ($3::text IS NULL OR id > $3) \
                      ORDER BY id LIMIT $4 FOR UPDATE",
                     &[&a, &t, &from_id, &(FIELD_BATCH / 2)],
                 )?;
                 let mut last: Option<String> = None;
+                let mut edits: Vec<RowEdit> = Vec::new();
                 for row in &rows {
-                    let (id, data): (String, Value) = (row.get(0), row.get(1));
+                    let (id, data, version): (String, Value, i32) = (row.get(0), row.get(1), row.get(2));
                     last = Some(id.clone());
                     let Some(old) = data.get(&f) else { continue };
                     let mut new = data.clone();
@@ -300,8 +307,10 @@ pub fn convert_field(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
                             }
                         }
                     }
-                    crate::repository::update_record_in_tx(&mut tx, &a, &id, &new, None, &w)?;
+                    edits.push(RowEdit { id, version, old: data, new, expected_version: None });
                 }
+                // Each changed row is a normal write by the system, in the job's batch. The page is written in a few statements.
+                update_records_in_tx(&mut tx, &a, &t, edits, Mode::Record, &w)?;
                 tx.commit()?;
                 Ok((last, rows.len() as i64))
             })

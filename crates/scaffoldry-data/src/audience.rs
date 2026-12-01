@@ -148,6 +148,7 @@ pub fn names_in(value: Option<&Value>) -> Vec<(Kind, String)> {
 }
 
 /// A row of `record_audience` as it is written.
+#[derive(PartialEq, Eq)]
 struct Row {
     field: String,
     kind: Kind,
@@ -204,6 +205,40 @@ pub fn write_with<C: GenericClient>(tx: &mut C, spec: Option<&AudienceSpec>, app
     let ids = [record_id.to_string()];
     let rows: Vec<(usize, Row)> = wanted.into_iter().map(|r| (0, r)).collect();
     insert_rows(tx, app_slug, table_id, &ids, &rows)
+}
+
+/// [`write_with`] for a batch: `(id, old, new)` for each row, `old` being `None` for a new row. A row whose names did not change is not
+/// written, so its rows keep their acceptance. For the rest, one statement removes the names that are gone and one adds the new.
+pub fn write_batch<C: GenericClient>(tx: &mut C, spec: Option<&AudienceSpec>, app_slug: &str, table_id: &str, rows: &[(&str, Option<&Value>, &Value)]) -> Result<(), postgres::Error> {
+    let Some(spec) = spec else { return Ok(()) };
+    let (mut ids, mut wanted): (Vec<String>, Vec<(usize, Row)>) = (Vec::new(), Vec::new());
+    let mut had_rows: Vec<&str> = Vec::new();
+    for (id, old, new) in rows {
+        let now = rows_of(spec, new);
+        if let Some(o) = old {
+            if rows_of(spec, o) == now {
+                continue;
+            }
+            had_rows.push(id);
+        }
+        ids.push(id.to_string());
+        let at = ids.len() - 1;
+        wanted.extend(now.into_iter().map(|r| (at, r)));
+    }
+    if !had_rows.is_empty() {
+        let (mut r_ids, mut fields, mut principals): (Vec<&str>, Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new(), Vec::new());
+        for (at, r) in &wanted {
+            r_ids.push(ids[*at].as_str());
+            fields.push(r.field.as_str());
+            principals.push(r.principal.as_str());
+        }
+        tx.execute(
+            "DELETE FROM record_audience a WHERE a.record_id = ANY($1) AND NOT EXISTS \
+             (SELECT 1 FROM unnest($2::text[], $3::text[], $4::text[]) AS u(r, f, p) WHERE u.r = a.record_id AND u.f = a.field AND u.p = a.principal)",
+            &[&had_rows, &r_ids, &fields, &principals],
+        )?;
+    }
+    insert_rows(tx, app_slug, table_id, &ids, &wanted)
 }
 
 /// Names a policy, or takes it away with `None`, and rebuilds the rows of every live record to match. A table that names no policy

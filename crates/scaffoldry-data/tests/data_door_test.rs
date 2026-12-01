@@ -21,7 +21,7 @@ fn shapes(tx: &mut Transaction<'_>) {
          CREATE TEMP TABLE data_labels (app_slug text NOT NULL, table_id text NOT NULL, field text NOT NULL, ferpa_sensitive boolean NOT NULL, \
            note text NOT NULL, set_by text NOT NULL, categories text[] NOT NULL DEFAULT '{}', set_at timestamptz NOT NULL DEFAULT NOW(), \
            PRIMARY KEY (app_slug, table_id, field)) ON COMMIT DROP;
-         CREATE TEMP TABLE datasets (id text PRIMARY KEY, app_slug text NOT NULL, table_id text NOT NULL, key_spec jsonb, audience_spec jsonb, UNIQUE (app_slug, table_id)) ON COMMIT DROP;
+         CREATE TEMP TABLE datasets (id text PRIMARY KEY, app_slug text NOT NULL, table_id text NOT NULL, key_spec jsonb, unit_spec jsonb, audience_spec jsonb, UNIQUE (app_slug, table_id)) ON COMMIT DROP;
          CREATE TEMP TABLE record_audience (app_slug text NOT NULL, table_id text NOT NULL, record_id text NOT NULL, field text NOT NULL, kind text NOT NULL, principal text NOT NULL, \
            accepted boolean NOT NULL DEFAULT TRUE, accepted_by text, accepted_at timestamptz, PRIMARY KEY (record_id, field, principal)) ON COMMIT DROP;
          CREATE TEMP TABLE record_keys (app_slug text NOT NULL, table_id text NOT NULL, key_text text NOT NULL, record_id text NOT NULL, \
@@ -296,4 +296,159 @@ fn audience_rows_follow_the_record_and_a_unit_waits_until_it_is_accepted() {
     assert!(sql.contains("ra.accepted") && sql.contains("ra.principal = ANY($3::text[])"));
     assert!(audience::probe_sql("r.id", "$1", "$2", "$3", "$4").contains("ra.record_id = r.id"));
     audience::delete_for_records(&mut tx, &ids).unwrap();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Bulk writes phase 2: save_batch
+// ---------------------------------------------------------------------------------------------------------------------
+
+fn ctid(tx: &mut Transaction<'_>, table: &str, where_: &str) -> String {
+    tx.query_one(&format!("SELECT ctid::text FROM {table} WHERE {where_}"), &[]).unwrap().get(0)
+}
+
+fn index_row(field: &str, n: f64) -> index::IndexRow {
+    index::IndexRow { field: field.into(), ord: 0, num: Some(n), txt: None, ts: None }
+}
+
+fn seed_three(tx: &mut Transaction<'_>) {
+    let none = json!({});
+    for (id, n) in [("r1", 1), ("r2", 2), ("r3", 3)] {
+        records::insert(tx, &new(id, &json!({ "a": n, "b": n }), &none)).unwrap();
+    }
+}
+
+#[test]
+fn a_batch_writes_every_row_it_names_raises_their_versions_and_reports_the_rows_it_could_not_write() {
+    let mut c = Client::connect(&url(), NoTls).expect("the test server");
+    let mut tx = c.transaction().unwrap();
+    shapes(&mut tx);
+    seed_three(&mut tx);
+    // r3 is trashed after the caller read it. r2 moved to version 2 after the caller read version 1.
+    records::soft_delete(&mut tx, "app", "r3", None, "ann", None).unwrap();
+    records::save_data(&mut tx, "app", "r2", &json!({ "a": 2, "b": 2 }), "t1").unwrap();
+    let (o, n1, n2, n3) = (json!({ "a": 1, "b": 1 }), json!({ "a": 10, "b": 1 }), json!({ "a": 20, "b": 2 }), json!({ "a": 30, "b": 3 }));
+    let edits = [
+        records::Edit { id: "r1", version: 1, old: &o, new: &n1 },
+        records::Edit { id: "r2", version: 1, old: &o, new: &n2 },
+        records::Edit { id: "r3", version: 1, old: &o, new: &n3 },
+    ];
+    let none = records::IndexEdit::default();
+    let saved = records::save_batch(&mut tx, &records::Batch { app_slug: "app", table_id: "t1", edits: &edits, index: &none, bump_version: true, specs: true }).unwrap();
+    assert_eq!(saved.versions, vec![("r1".to_string(), 2)]);
+    assert_eq!(saved.stale, vec!["r2".to_string(), "r3".to_string()], "a version that moved, and a trashed row, are not written and are reported");
+    assert_eq!(records::live_for_update(&mut tx, "app", "r1").unwrap(), Some((n1, 2)));
+    assert_eq!(records::live_for_update(&mut tx, "app", "r2").unwrap(), Some((json!({ "a": 2, "b": 2 }), 2)), "a stale row keeps what it held");
+    let kept: serde_json::Value = tx.query_one("SELECT data FROM dataset_records WHERE id = 'r3'", &[]).unwrap().get(0);
+    assert_eq!(kept, json!({ "a": 3, "b": 3 }));
+}
+
+#[test]
+fn a_batch_can_leave_versions_alone_as_a_recalculation_does() {
+    let mut c = Client::connect(&url(), NoTls).expect("the test server");
+    let mut tx = c.transaction().unwrap();
+    shapes(&mut tx);
+    seed_three(&mut tx);
+    let (o, n) = (json!({ "a": 1, "b": 1 }), json!({ "a": 9, "b": 1 }));
+    let edits = [records::Edit { id: "r1", version: 1, old: &o, new: &n }];
+    let none = records::IndexEdit::default();
+    let saved = records::save_batch(&mut tx, &records::Batch { app_slug: "app", table_id: "t1", edits: &edits, index: &none, bump_version: false, specs: false }).unwrap();
+    assert_eq!(saved.versions, vec![("r1".to_string(), 1)]);
+    assert_eq!(records::live_for_update(&mut tx, "app", "r1").unwrap(), Some((n, 1)));
+}
+
+#[test]
+fn a_batch_rewrites_index_rows_only_for_the_fields_it_is_told_changed() {
+    let mut c = Client::connect(&url(), NoTls).expect("the test server");
+    let mut tx = c.transaction().unwrap();
+    shapes(&mut tx);
+    seed_three(&mut tx);
+    let first: Vec<(String, index::IndexRow)> = ["r1", "r2"].iter().flat_map(|r| [(r.to_string(), index_row("a", 1.0)), (r.to_string(), index_row("b", 1.0))]).collect();
+    index::insert_rows(&mut tx, "app", "t1", &first).unwrap();
+    let (b_before, a_before) = (ctid(&mut tx, "record_index", "record_id = 'r1' AND field = 'b'"), ctid(&mut tx, "record_index", "record_id = 'r1' AND field = 'a'"));
+    let (o, n) = (json!({ "a": 1, "b": 1 }), json!({ "a": 7, "b": 1 }));
+    let edits = [records::Edit { id: "r1", version: 1, old: &o, new: &n }, records::Edit { id: "r2", version: 1, old: &o, new: &n }];
+    let edit = records::IndexEdit {
+        clear: vec![("r1".into(), "a".into()), ("r2".into(), "a".into())],
+        rows: vec![("r1".into(), index_row("a", 7.0)), ("r2".into(), index_row("a", 7.0))],
+    };
+    records::save_batch(&mut tx, &records::Batch { app_slug: "app", table_id: "t1", edits: &edits, index: &edit, bump_version: true, specs: true }).unwrap();
+    assert_eq!(ctid(&mut tx, "record_index", "record_id = 'r1' AND field = 'b'"), b_before, "the index row of a field that did not change is not written");
+    assert_ne!(ctid(&mut tx, "record_index", "record_id = 'r1' AND field = 'a'"), a_before);
+    let sevens: i64 = tx.query_one("SELECT count(*) FROM record_index WHERE field = 'a' AND num = 7", &[]).unwrap().get(0);
+    assert_eq!(sevens, 2);
+    let all: i64 = tx.query_one("SELECT count(*) FROM record_index", &[]).unwrap().get(0);
+    assert_eq!(all, 4, "no row is added or lost");
+}
+
+#[test]
+fn a_batch_moves_keys_and_audience_rows_only_for_rows_whose_key_or_names_changed() {
+    let mut c = Client::connect(&url(), NoTls).expect("the test server");
+    let mut tx = c.transaction().unwrap();
+    shapes(&mut tx);
+    tx.execute(
+        "INSERT INTO datasets (id, app_slug, table_id, key_spec, audience_spec) VALUES ('ds', 'app', 't1', '{\"fields\":[\"a\"],\"case_fold\":true}', \
+         '[{\"field\":\"who\",\"grants\":\"read\",\"fields\":[\"a\"],\"unit_acceptance\":false}]')",
+        &[],
+    )
+    .unwrap();
+    let none = json!({});
+    let (d1, d2, d3) = (json!({ "a": "K1", "who": "ann@x.edu" }), json!({ "a": "K2", "who": "bob@x.edu" }), json!({ "a": "K3", "who": "cat@x.edu" }));
+    for (id, d) in [("r1", &d1), ("r2", &d2), ("r3", &d3)] {
+        records::insert(&mut tx, &new(id, d, &none)).unwrap();
+    }
+    let key = keys::KeySpec { fields: vec!["a".into()], case_fold: true };
+    let spec = audience::AudienceSpec::from_json(&json!([{ "field": "who", "grants": "read", "fields": ["a"], "unit_acceptance": false }])).unwrap();
+    for (id, d) in [("r1", &d1), ("r2", &d2), ("r3", &d3)] {
+        keys::write_with(&mut tx, Some(&key), "app", "t1", id, d).unwrap();
+        audience::write_with(&mut tx, Some(&spec), "app", "t1", id, d).unwrap();
+    }
+    let (k2, a2) = (ctid(&mut tx, "record_keys", "record_id = 'r2'"), ctid(&mut tx, "record_audience", "record_id = 'r2'"));
+    // r1 changes its key and its names. r2 changes a field that is neither. r3 loses its key.
+    let (n1, n2, n3) = (json!({ "a": "Z1", "who": "dan@x.edu" }), json!({ "a": "K2", "who": "bob@x.edu", "other": 1 }), json!({ "who": "cat@x.edu" }));
+    let edits = [
+        records::Edit { id: "r1", version: 1, old: &d1, new: &n1 },
+        records::Edit { id: "r2", version: 1, old: &d2, new: &n2 },
+        records::Edit { id: "r3", version: 1, old: &d3, new: &n3 },
+    ];
+    let idx = records::IndexEdit::default();
+    records::save_batch(&mut tx, &records::Batch { app_slug: "app", table_id: "t1", edits: &edits, index: &idx, bump_version: true, specs: true }).unwrap();
+    assert_eq!(keys::find(&mut tx, "app", "t1", "z1").unwrap(), Some("r1".to_string()));
+    assert_eq!(keys::find(&mut tx, "app", "t1", "k1").unwrap(), None);
+    assert_eq!(keys::find(&mut tx, "app", "t1", "a2").unwrap(), None, "a row that lost its key holds none");
+    assert_eq!(ctid(&mut tx, "record_keys", "record_id = 'r2'"), k2, "a key that did not change is not written");
+    assert_eq!(ctid(&mut tx, "record_audience", "record_id = 'r2'"), a2, "audience rows of a row whose names did not change are not written");
+    let r1: Vec<String> = tx.query("SELECT principal FROM record_audience WHERE record_id = 'r1' ORDER BY principal", &[]).unwrap().iter().map(|r| r.get(0)).collect();
+    assert_eq!(r1, vec!["dan@x.edu".to_string()]);
+
+    // A key another row holds is the same refusal a single write gives.
+    let t1 = json!({ "a": "z1" });
+    let edits = [records::Edit { id: "r3", version: 2, old: &n3, new: &t1 }];
+    let err = records::save_batch(&mut tx, &records::Batch { app_slug: "app", table_id: "t1", edits: &edits, index: &idx, bump_version: true, specs: true }).unwrap_err();
+    assert!(keys::is_taken(&err), "a taken key is refused: {err}");
+}
+
+#[test]
+fn a_batch_inserts_rows_with_their_index_rows_keys_and_audience() {
+    let mut c = Client::connect(&url(), NoTls).expect("the test server");
+    let mut tx = c.transaction().unwrap();
+    shapes(&mut tx);
+    tx.execute(
+        "INSERT INTO datasets (id, app_slug, table_id, key_spec, audience_spec) VALUES ('ds', 'app', 't1', '{\"fields\":[\"a\"],\"case_fold\":false}', \
+         '[{\"field\":\"who\",\"grants\":\"read\",\"fields\":[\"a\"],\"unit_acceptance\":false}]')",
+        &[],
+    )
+    .unwrap();
+    let none = json!({});
+    let (d1, d2) = (json!({ "a": "K1", "who": "ann@x.edu" }), json!({ "a": "K2", "who": "bob@x.edu" }));
+    let rows = [new("r1", &d1, &none), new("r2", &d2, &none)];
+    let idx = vec![("r1".to_string(), index_row("a", 1.0)), ("r2".to_string(), index_row("a", 2.0))];
+    records::insert_batch(&mut tx, "app", "t1", &rows, &idx, true).unwrap();
+    let n: i64 = tx.query_one("SELECT count(*) FROM dataset_records WHERE version = 1 AND table_id = 't1'", &[]).unwrap().get(0);
+    assert_eq!(n, 2);
+    assert_eq!(keys::find(&mut tx, "app", "t1", "K2").unwrap(), Some("r2".to_string()));
+    let (i, a): (i64, i64) = (
+        tx.query_one("SELECT count(*) FROM record_index", &[]).unwrap().get(0),
+        tx.query_one("SELECT count(*) FROM record_audience", &[]).unwrap().get(0),
+    );
+    assert_eq!((i, a), (2, 2));
 }
