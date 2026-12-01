@@ -52,6 +52,31 @@ It also counts statements for each row written (`pg_stat_statements` or a statem
 
 CI runs it in its own job beside `million-rows`, as `million-rows-audience` already runs.
 
+### Phase 1 is measured
+
+Measured on 2026-12-01 at 1,000,000 rows in a release build. The full tables are in `docs/measurements/bulk-writes.md`. The test is two tests in `million_writes_test.rs`, each in its own CI job, because the two together take about an hour: `million_writes_rewrite` (conversion, recalculation, index build, restart) and `million_writes_loads` (flags, import, retention). A conversion of a million rows takes about 42 minutes and a recalculation about 24, so each is cancelled after 150 seconds and projected. The limits are not added.
+
+| Job at 1,000,000 rows | Rows a second | Time for 1,000,000 rows | Slowest batch | Scans a row | Rows written a row |
+| --- | --- | --- | --- | --- | --- |
+| Convert a field (`convert_field`) | 396 | about 42 min (projected) | 1.9 s | 16.05 | 12.00 |
+| Recalculate a formula (`recalc_field`) | 693 | about 24 min (projected) | 2.1 s | 13.13 | 11.02 |
+| Build an index (`build_index`) | 1,331 | 12.5 min | 2.3 s | 2.01 | 1.00 |
+| Re-tag every row (`recompute_flags`) | 2,569 | 6.5 min | 1.5 s | 2.01 | 1.00 |
+| Label floor, one request | 6,897 | 2.4 min, in one transaction | not batched | 0.00 | 1.00 |
+| Import 100,000 rows (`import_run`) | 679 | 147 s for 100,000 | 2.1 s | 4.03 | 2.00 |
+| Retention, ages 100,000 rows into trash | 321 | 311 s for 100,000, in one transaction | not batched | 13.05 | 7.02 |
+| Retention, destroys 100,000 rows | 6,856 | 14.6 s for 100,000 | 0.44 s | 8.01 | 5.00 |
+
+What the counts say about the cost of a row:
+
+- A conversion and a recalculation cost about 16 and 13 statements a row, and write 12 and 11 rows for each row they change. Ten of those writes are the index rows of five fields that did not change, deleted and written again. Phase 2's rule of writing index rows only for the rows whose values changed removes most of that cost.
+- The index build, the flags and the label floor write one row a row. Their cost is the size of the table and its indexes. They run at 1,331 to 2,569 rows a second at a million rows and 7,000 to 12,000 at 60,000 rows.
+- Nothing is near the proposed 3,500 rows a second except the label floor and the second retention run. Every proposed one-second batch is missed by the convert, recalculate, index and import batches, which take 1.9 to 2.3 s at their slowest. The label floor and the first retention run are single transactions of 145 s and 311 s.
+- A person's update while the recalculation ran: median 26.2 ms, 95th percentile 38.4 ms, slowest 170.9 ms, against 24.8, 30.0 and 37.4 ms alone. The 95th percentile is inside the 50 ms limit.
+- A job that is killed and started again finishes, with one history entry for each of the 20,000 rows it converted and none twice.
+
+Two defects came out of the checks, and no product code was changed. `import_run` writes rows with no index rows and no formula values (100,000 of 100,000). The retention job ran twice at once, because it renews its lock only between batches and its first run is one transaction of 311 seconds. The test prints each as a `DEFECT` line. The phase that fixes one turns its line into an assertion. Nothing starts `recompute_flags` yet. The label routes change every row inside the request.
+
 ## Phase 2 — a batch write in the data door
 
 `scaffoldry_data::records::save_batch` writes a batch of rows in a few statements:

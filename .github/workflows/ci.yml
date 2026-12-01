@@ -33,7 +33,7 @@ jobs:
   # Branch protection requires a check named `validate`. This job is that check: it passes only
   # when the two groups of jobs below pass. See docs/operations/build-agent.md.
   validate:
-    needs: [checks, rust, rust-extras, million-rows, million-rows-audience]
+    needs: [checks, rust, rust-extras, million-rows, million-rows-audience, million-writes, million-writes-loads]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -44,7 +44,9 @@ jobs:
           echo "rust-extras: ${{ needs.rust-extras.result }}"
           echo "million-rows: ${{ needs.million-rows.result }}"
           echo "million-rows-audience: ${{ needs.million-rows-audience.result }}"
-          test "${{ needs.checks.result }}" = success && test "${{ needs.rust.result }}" = success && test "${{ needs.rust-extras.result }}" = success && test "${{ needs.million-rows.result }}" = success && test "${{ needs.million-rows-audience.result }}" = success
+          echo "million-writes: ${{ needs.million-writes.result }}"
+          echo "million-writes-loads: ${{ needs.million-writes-loads.result }}"
+          test "${{ needs.checks.result }}" = success && test "${{ needs.rust.result }}" = success && test "${{ needs.rust-extras.result }}" = success && test "${{ needs.million-rows.result }}" = success && test "${{ needs.million-rows-audience.result }}" = success && test "${{ needs.million-writes.result }}" = success && test "${{ needs.million-writes-loads.result }}" = success
 
   # The governance gates and the web app. They need no Rust and no database.
   checks:
@@ -283,7 +285,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ "$EVENT" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          paths='^(crates/scaffoldry-core/migrations/|crates/scaffoldry-data/|crates/scaffoldry-server/src/repository|crates/scaffoldry-server/src/service/(records|scope|access)\.rs|crates/scaffoldry-engine/src/access\.rs|crates/scaffoldry-server/tests/(million_rows|decide_benchmark|content_scan_scale)_test\.rs|crates/scaffoldry-server/src/content_scan\.rs|crates/scaffoldry-core/src/reach\.rs|Cargo\.lock$|\.github/workflows/ci\.yml$)'
+          paths='^(crates/scaffoldry-core/migrations/|crates/scaffoldry-data/|crates/scaffoldry-server/src/repository|crates/scaffoldry-server/src/service/(records|scope|access)\.rs|crates/scaffoldry-engine/src/access\.rs|crates/scaffoldry-server/tests/(million_rows|million_writes|decide_benchmark|content_scan_scale)_test\.rs|crates/scaffoldry-server/tests/common/million\.rs|crates/scaffoldry-server/src/content_scan\.rs|crates/scaffoldry-core/src/reach\.rs|Cargo\.lock$|\.github/workflows/ci\.yml$)'
           if git diff --name-only "$BASE"...HEAD | grep -Eq "$paths"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
@@ -322,6 +324,126 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: cargo clean --release -p scaffoldry-core -p scaffoldry-engine -p scaffoldry-policy -p scaffoldry-data -p scaffoldry-server
 
+  # The million-row measure of bulk writes (docs/plans/bulk-writes.md phase 1), in two jobs because one does not fit in 45 minutes.
+  # This one seeds its own 1,000,000 rows and runs the jobs that rewrite rows once, through the path a person's action starts: a
+  # conversion, a recalculation, an index build and a restart. A conversion and a recalculation of a million rows take longer than
+  # the job may run today, so each is cancelled after 150 seconds and its speed is projected. Each row it passed is checked. The
+  # test asserts that each row is changed exactly once and prints the times. It limits none of them yet.
+  million-writes:
+    runs-on: ubuntu-latest
+    # One measure that seeds 1,000,000 rows. The build takes about 10 minutes and the measure about 20.
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether the query path changed
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          paths='^(crates/scaffoldry-core/migrations/|crates/scaffoldry-data/|crates/scaffoldry-server/src/repository|crates/scaffoldry-server/src/service/(records|scope|access)\.rs|crates/scaffoldry-engine/src/access\.rs|crates/scaffoldry-server/tests/(million_rows|million_writes|decide_benchmark|content_scan_scale)_test\.rs|crates/scaffoldry-server/tests/common/million\.rs|crates/scaffoldry-server/src/content_scan\.rs|crates/scaffoldry-core/src/reach\.rs|Cargo\.lock$|\.github/workflows/ci\.yml$)'
+          if git diff --name-only "$BASE"...HEAD | grep -Eq "$paths"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No file on the query path changed. The million-row proof runs on main and nightly."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Rust
+        if: steps.scope.outputs.run == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-million-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-million-${{ runner.os }}-
+
+      - name: Start PostgreSQL container
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          docker compose -f deploy/docker-compose.yml up -d postgres
+          timeout 30s bash -c "until docker exec scaffoldry-postgres pg_isready -U scaffoldry -d scaffoldry; do sleep 1; done"
+
+      - name: Hard Gate - Million Writes, rewriting rows
+        if: steps.scope.outputs.run == 'true'
+        run: cargo test --release -p scaffoldry-server --test million_writes_test -- --ignored million_writes_rewrite --exact --nocapture --test-threads=1
+
+      - name: Drop this repository's own build output before the cache is saved
+        if: steps.scope.outputs.run == 'true'
+        run: cargo clean --release -p scaffoldry-core -p scaffoldry-engine -p scaffoldry-policy -p scaffoldry-data -p scaffoldry-server
+
+  # The other half of the measure of bulk writes. It seeds its own 1,000,000 rows and flags every row, imports 100,000 rows, and
+  # ages 100,000 rows into trash and destroys them. Every one of them runs to its end. It asserts that each row is changed exactly
+  # once and prints the times. It limits none of them yet.
+  million-writes-loads:
+    runs-on: ubuntu-latest
+    # One measure that seeds 1,000,000 rows. The build takes about 10 minutes and the measure about 25.
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether the query path changed
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          paths='^(crates/scaffoldry-core/migrations/|crates/scaffoldry-data/|crates/scaffoldry-server/src/repository|crates/scaffoldry-server/src/service/(records|scope|access)\.rs|crates/scaffoldry-engine/src/access\.rs|crates/scaffoldry-server/tests/(million_rows|million_writes|decide_benchmark|content_scan_scale)_test\.rs|crates/scaffoldry-server/tests/common/million\.rs|crates/scaffoldry-server/src/content_scan\.rs|crates/scaffoldry-core/src/reach\.rs|Cargo\.lock$|\.github/workflows/ci\.yml$)'
+          if git diff --name-only "$BASE"...HEAD | grep -Eq "$paths"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No file on the query path changed. The million-row proof runs on main and nightly."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Rust
+        if: steps.scope.outputs.run == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-million-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-million-${{ runner.os }}-
+
+      - name: Start PostgreSQL container
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          docker compose -f deploy/docker-compose.yml up -d postgres
+          timeout 30s bash -c "until docker exec scaffoldry-postgres pg_isready -U scaffoldry -d scaffoldry; do sleep 1; done"
+
+      - name: Hard Gate - Million Writes, flagging, importing and purging rows
+        if: steps.scope.outputs.run == 'true'
+        run: cargo test --release -p scaffoldry-server --test million_writes_test -- --ignored million_writes_loads --exact --nocapture --test-threads=1
+
+      - name: Drop this repository's own build output before the cache is saved
+        if: steps.scope.outputs.run == 'true'
+        run: cargo clean --release -p scaffoldry-core -p scaffoldry-engine -p scaffoldry-policy -p scaffoldry-data -p scaffoldry-server
+
   # The million-row proof (docs/plans/row-scale.md phase 6). It seeds 1,000,000 rows of thirty fields, five indexed, runs each
   # of nine operations twenty times through the routes, and fails if the 95th percentile (the 19th of twenty) passes its limit or a read scans a table. The slowest is still printed. If a
   # limit fails here and the plan is right, the limit does not move: paste the plan and the timings into the record and stop.
@@ -344,7 +466,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ "$EVENT" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          paths='^(crates/scaffoldry-core/migrations/|crates/scaffoldry-data/|crates/scaffoldry-server/src/repository|crates/scaffoldry-server/src/service/(records|scope|access)\.rs|crates/scaffoldry-engine/src/access\.rs|crates/scaffoldry-server/tests/(million_rows|decide_benchmark|content_scan_scale)_test\.rs|crates/scaffoldry-server/src/content_scan\.rs|crates/scaffoldry-core/src/reach\.rs|Cargo\.lock$|\.github/workflows/ci\.yml$)'
+          paths='^(crates/scaffoldry-core/migrations/|crates/scaffoldry-data/|crates/scaffoldry-server/src/repository|crates/scaffoldry-server/src/service/(records|scope|access)\.rs|crates/scaffoldry-engine/src/access\.rs|crates/scaffoldry-server/tests/(million_rows|million_writes|decide_benchmark|content_scan_scale)_test\.rs|crates/scaffoldry-server/tests/common/million\.rs|crates/scaffoldry-server/src/content_scan\.rs|crates/scaffoldry-core/src/reach\.rs|Cargo\.lock$|\.github/workflows/ci\.yml$)'
           if git diff --name-only "$BASE"...HEAD | grep -Eq "$paths"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
