@@ -24,9 +24,8 @@
 //! 3. a person trashes 200 records, one request each. A retention policy of another workspace, with a maximum age of nought days,
 //!    ages the 100,000 rows of an app in that workspace into trash, and the retention job then destroys them (`purge_expired`).
 //!
-//! A conversion and a recalculation of a million rows take about 223 s each since bulk writes phase 2 (about 42 and 24 minutes before). Each of the
-//! two is still stopped after `BOX` through the cancel a person has, so the CI job stays short. The rows it passed are checked in full, and
-//! the time for a million rows is worked out from its speed. A run that is faster than that finishes the job, and the same checks hold.
+//! A conversion and a recalculation of a million rows run to the end. Before bulk writes phase 3 each was stopped after 150 s through the
+//! cancel a person has, because each took over 20 minutes. Each takes about five minutes now.
 //!
 //! Each prints the time, the rows a second, the batches and the cost in statements for each operation. Each asserts that every row
 //! was written exactly once and that history, index rows and values match. No timing is asserted: this phase reports. A defect that
@@ -45,7 +44,7 @@ use axum::Router;
 use million::{db, db_url, manifest, send, OWNER, ROWS, WORKSPACE};
 use scaffoldry_engine::{AppManifest, AppTable, FieldSpec, FieldType};
 use scaffoldry_server::build_app_with_state;
-use scaffoldry_server::jobs::{cancel_job, enqueue, get_job, JobConfig, JobRunner, JobState, JOB_KINDS};
+use scaffoldry_server::jobs::{enqueue, get_job, JobConfig, JobRunner, JobState, JOB_KINDS};
 use scaffoldry_server::service::identity::issue_test_token_and_user;
 use scaffoldry_server::state::ServerState;
 use serde_json::{json, Value};
@@ -66,8 +65,6 @@ const RESTART: i64 = 20_000;
 /// `convert_field` reads 500 rows in each batch. The restart test stops it after ten.
 const CONVERT_BATCH: i64 = 500;
 const UPDATES: usize = 200;
-/// How long a conversion or a recalculation of a million rows runs before it is cancelled.
-const BOX: Duration = Duration::from_secs(150);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The counters
@@ -152,8 +149,6 @@ struct Seen {
     state: String,
     attempts: i32,
     result: Option<Value>,
-    /// How far the job had got when it ended.
-    progress: i64,
     /// Statements the watch itself ran, each a transaction and each at least one scan, taken off the counters.
     probes: i64,
 }
@@ -170,7 +165,7 @@ impl Watch {
         let flag = done.clone();
         let handle = std::thread::spawn(move || {
             let mut c = postgres::Client::connect(&url, postgres::NoTls).expect("database");
-            let mut seen = Seen { intervals: Vec::new(), state: String::new(), attempts: 0, result: None, progress: 0, probes: 0 };
+            let mut seen = Seen { intervals: Vec::new(), state: String::new(), attempts: 0, result: None, probes: 0 };
             let (mut last, mut at) = (None, Instant::now());
             loop {
                 let row = c.query_one("SELECT state, progress_done, attempts, result FROM jobs WHERE id = $1", &[&job]).expect("the job");
@@ -185,7 +180,6 @@ impl Watch {
                     at = Instant::now();
                 }
                 last = Some(moved);
-                seen.progress = moved;
                 seen.state = row.get(0);
                 seen.attempts = row.get(2);
                 seen.result = row.get(3);
@@ -221,6 +215,8 @@ struct Op {
     batches: Option<usize>,
     median_batch: Option<Duration>,
     slowest_batch: Option<Duration>,
+    /// How many of the batches took a second or more.
+    over_second: Option<usize>,
     stats: Stats,
     attempts: Option<i32>,
 }
@@ -504,9 +500,8 @@ impl World {
     }
 
     /// Runs a queued job on a runner of its own, and reports it. The counters are read before the runner starts and again once
-    /// the job has ended and they settle. `during` runs while the job does. With `boxed`, a job still running after that long is
-    /// cancelled, as a person cancels one, and what it did is reported as it stands. `rows` is then the rows it passed.
-    async fn run<F, Fut>(&self, name: &str, rows: i64, job: Uuid, progress: Option<&'static str>, boxed: Option<Duration>, during: F) -> (Op, Seen)
+    /// the job has ended and they settle. `during` runs while the job does.
+    async fn run<F, Fut>(&self, name: &str, rows: i64, job: Uuid, progress: Option<&'static str>, during: F) -> (Op, Seen)
     where
         F: FnOnce(Arc<AtomicBool>) -> Fut,
         Fut: std::future::Future<Output = ()>,
@@ -516,44 +511,28 @@ impl World {
         let runner = JobRunner::start(&self.state.repository, JOB_KINDS, JobConfig { state: Some(JobState(self.state.clone())), ..fast() }).expect("the runner");
         let watch = Watch::start(job, progress);
         let finished = watch.done.clone();
-        let cancel = boxed.map(|limit| {
-            let (repo, finished) = (self.state.repository.clone(), finished.clone());
-            std::thread::spawn(move || {
-                while !finished.load(Ordering::SeqCst) {
-                    if started.elapsed() >= limit {
-                        cancel_job(&repo, job).expect("a cancel");
-                        return true;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                false
-            })
-        });
         during(finished.clone()).await;
         while !watch.finished() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let total = started.elapsed();
-        let cancelled = cancel.is_some_and(|h| h.join().unwrap());
         runner.stop();
         let seen = watch.join();
         let mut stats = settled_stats(true).minus(&before);
         // The watch's own statements are transactions and scans too.
         stats.commits -= seen.probes;
         stats.scans -= seen.probes;
-        let ended = if cancelled { "cancelled" } else { "done" };
-        assert_eq!(seen.state, ended, "{name}: {:?}", get_job(&self.state.repository, job).unwrap().map(|j| j.error));
+        assert_eq!(seen.state, "done", "{name}: {:?}", get_job(&self.state.repository, job).unwrap().map(|j| j.error));
         // Without its first interval, which holds the start of the job: its claim, and what it reads or plans before its first batch.
         let batches: Vec<Duration> = seen.intervals.iter().skip(1).copied().collect();
-        let rows = if cancelled { seen.progress } else { rows };
-        let name = if cancelled { format!("{name} (cancelled after {})", secs(total)) } else { name.to_string() };
         let op = Op {
-            name,
+            name: name.to_string(),
             rows,
             total,
             batches: Some(seen.intervals.len()),
             median_batch: median(&batches),
             slowest_batch: batches.iter().max().copied(),
+            over_second: Some(batches.iter().filter(|b| **b >= Duration::from_secs(1)).count()),
             stats,
             attempts: Some(seen.attempts),
         };
@@ -562,7 +541,7 @@ impl World {
     }
 
     async fn just_run(&self, name: &str, rows: i64, job: Uuid, progress: Option<&'static str>) -> (Op, Seen) {
-        self.run(name, rows, job, progress, None, |_| async {}).await
+        self.run(name, rows, job, progress, |_| async {}).await
     }
 
     /// The rows of table `t1` that `which` selects whose index row for `field` is missing, or holds something other than the data.
@@ -602,12 +581,12 @@ fn vacuum() {
 
 fn print_report(test: &str, w: &World, extra: &[String]) {
     println!("\n{test}: {ROWS} rows, 32 fields, 5 indexed. One run of each. No timing is limited in this phase.");
-    println!("| Operation | Rows | Total | Rows/s | Batches | Median batch | Slowest batch | Transactions/row | Scans/row | Rows written/row | WAL bytes/row |");
-    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    println!("| Operation | Rows | Total | Rows/s | Batches | Median batch | Slowest batch | Batches of 1 s or more | Transactions/row | Scans/row | Rows written/row | WAL bytes/row |");
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for o in &w.ops {
         let per = |n: i64| format!("{:.2}", n as f64 / o.rows as f64);
         println!(
-            "| {} | {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {:.0} |",
+            "| {} | {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {:.0} |",
             o.name,
             o.rows,
             secs(o.total),
@@ -615,6 +594,7 @@ fn print_report(test: &str, w: &World, extra: &[String]) {
             o.batches.map_or("n/a".to_string(), |b| b.to_string()),
             o.median_batch.map_or("n/a".to_string(), ms),
             o.slowest_batch.map_or("n/a".to_string(), ms),
+            o.over_second.map_or("n/a".to_string(), |n| n.to_string()),
             per(o.stats.commits),
             per(o.stats.scans),
             per(o.stats.written()),
@@ -642,12 +622,6 @@ fn print_report(test: &str, w: &World, extra: &[String]) {
     println!("{test}: the whole test took {}\n", secs(w.started.elapsed()));
 }
 
-/// Time for the whole table, at the speed a stopped job had.
-fn projection(o: &Op) -> String {
-    let all = Duration::from_secs_f64(o.total.as_secs_f64() * ROWS as f64 / o.rows as f64);
-    format!("{}: {} of {ROWS} rows in {}, which is {:.0} rows a second, so {ROWS} rows take about {} ({})", o.name, o.rows, secs(o.total), o.rows as f64 / o.total.as_secs_f64(), minutes(all), secs(all))
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Rewriting rows that are there
 // ---------------------------------------------------------------------------------------------------------------------
@@ -664,7 +638,7 @@ async fn million_writes_rewrite() {
     w.approve(|m| m.tables[0].fields.iter_mut().find(|f| f.name == "code").unwrap().field_type = FieldType::Number, "code is a number").await;
     assert_eq!(w.count("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND jsonb_typeof(data->'code') = 'number'"), 0, "the approval writes no value");
     let job = w.job_of("convert_field", "t1");
-    let (op, seen) = w.run("convert_field: text to number", ROWS, job, None, Some(BOX), |_| async {}).await;
+    let (op, seen) = w.just_run("convert_field: text to number", ROWS, job, None).await;
     let done = op.rows;
     let batch = seen.result.as_ref().map(|r| r["batch_id"].as_str().unwrap().to_string());
     assert_eq!(op.attempts, Some(1), "the job ran once");
@@ -678,22 +652,12 @@ async fn million_writes_rewrite() {
         0,
         "every number is the text it was"
     );
-    // The job names its batch when it ends. A cancelled one does not, so the batch is found by the history it wrote.
-    let batch: Uuid = match batch {
-        Some(b) => b.parse().unwrap(),
-        None => {
-            let s = slug.clone();
-            db(move |c| c.query_one("SELECT batch_id FROM record_history WHERE app_slug = $1 AND table_id = 't1' AND action <> 'create' ORDER BY id LIMIT 1", &[&s]).unwrap().get(0))
-        }
-    };
+    let batch: Uuid = batch.expect("the job names its batch when it ends").parse().unwrap();
     let (history, distinct): (i64, i64) = {
         let s = slug.clone();
         db(move |c| c.query_one("SELECT count(*), count(DISTINCT record_id) FROM record_history WHERE app_slug = $1 AND batch_id = $2", &[&s, &batch]).map(|r| (r.get(0), r.get(1))).unwrap())
     };
     assert_eq!((history, distinct), (done, done), "history holds one entry for each converted row, in the job's batch");
-    if done < ROWS {
-        extra.push(projection(&op));
-    }
     w.ops.push(op);
 
     // 2. A formula changes. A person updates one record 200 times alone, and then 200 times while the job writes the rows.
@@ -735,12 +699,12 @@ async fn million_writes_rewrite() {
     }
     let alone_stats = settled_stats(true).minus(&alone_before);
     assert_eq!(alone_stats.table("dataset_records").1, UPDATES as i64, "one update of one record writes one row of the table");
-    // Spread across the time the job is given.
-    let pace = (BOX / UPDATES as u32).max(Duration::from_millis(50));
+    // Spread across the time the job takes: 200 updates, one in about 1.2 s, against a job of about five minutes.
+    let pace = Duration::from_millis(1_200);
     let mut during: Vec<(Duration, bool)> = Vec::new();
     let (app, token) = (w.app.clone(), w.token.clone());
     let (op, _) = w
-        .run("recalc_field: formula rewritten", ROWS, job, None, Some(BOX), |finished| {
+        .run("recalc_field: formula rewritten", ROWS, job, None, |finished| {
             let (during, person, bump, version) = (&mut during, &mut person, &mut bump, &mut version);
             let base = base.clone();
             async move {
@@ -772,9 +736,6 @@ async fn million_writes_rewrite() {
     let all: Vec<Duration> = during.iter().map(|(d, _)| *d).collect();
     let live: Vec<Duration> = during.iter().filter(|(_, running)| *running).map(|(d, _)| *d).collect();
     assert!(!live.is_empty(), "at least one update ran while the job did");
-    if done < ROWS {
-        extra.push(projection(&op));
-    }
     w.ops.push(op);
 
     // 3. A field becomes sortable. Its index is built from the data.
