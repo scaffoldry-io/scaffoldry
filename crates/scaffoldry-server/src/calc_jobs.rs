@@ -1,6 +1,7 @@
 //! The job that recomputes the records that roll up a changed record, when there are too many to do
 //! inline. It works in batches of 200, each in its own transaction, and saves where it stopped.
 
+use crate::pace::{Pace, SearchList, SEARCH_LIST_ROWS};
 use crate::jobs::{JobCtx, JobError};
 use crate::repository::WriteCtx;
 use crate::repository_batch::{update_records_in_tx, Mode, RowEdit};
@@ -105,6 +106,190 @@ fn resume(ctx: &JobCtx) -> (Option<String>, i64) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Bulk writes phase 4: a table is walked in two id ranges at once
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A row a page read under its lock: its id, its JSON and its version.
+type PageRow = (String, Value, i32);
+/// What a job does with one locked page, in the page's own transaction.
+type PageWork = std::sync::Arc<dyn Fn(&mut postgres::Transaction<'_>, &[PageRow]) -> Result<(), crate::repository::RepositoryError> + Send + Sync>;
+
+/// A table is walked in this many id ranges at once. One backend spends nearly all of its time in the indexes of the row table: the
+/// GIN index of the search column and four btrees take about three quarters of the time of a page. A second backend on the other half
+/// of the table nearly doubled the rows a second in the database alone (6,700 for one, 13,000 for two, measured on a workstation of
+/// four cores), and a third added 15% and made the slowest page 1.4 to 2.4 s. The ranges hold different rows, so no page waits for another.
+const WALK_RANGES: usize = 2;
+/// After a page that took `t`, a worker rests `t / YIELD_DIVISOR`.
+const YIELD_DIVISOR: u32 = 2;
+/// A table with fewer pages than this is walked in one range: the second range would only start up.
+const WALK_MIN_PAGES: i64 = 8;
+
+/// Where one range of a walk stands: the rows with an id after `after` and up to `to` are still to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Range {
+    after: Option<String>,
+    to: Option<String>,
+}
+
+/// The ranges of a walk that is to resume. A checkpoint of this version names them. A checkpoint of the walk before it, which has
+/// `after` and nothing else, is one range from there to the end, so a job that was in flight when this was installed finishes.
+fn resume_ranges(ctx: &JobCtx) -> Option<(Vec<Range>, i64)> {
+    let cp = ctx.load_checkpoint()?;
+    let done = cp.get("done").and_then(Value::as_i64).unwrap_or(0);
+    let id = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    match cp.get("ranges").and_then(Value::as_array) {
+        Some(ranges) => Some((ranges.iter().map(|r| Range { after: id(r, "after"), to: id(r, "to") }).collect(), done)),
+        None => Some((vec![Range { after: id(&cp, "after"), to: None }], done)),
+    }
+}
+
+/// The ranges of a walk that starts now: one, or two halves of the table's live rows, cut at the middle one.
+fn new_ranges(ctx: &JobCtx, app: &str, table: &str, total: i64, page: i64) -> Result<Vec<Range>, JobError> {
+    if WALK_RANGES < 2 || total < WALK_MIN_PAGES * page {
+        return Ok(vec![Range { after: None, to: None }]);
+    }
+    let (app, table, middle) = (app.to_string(), table.to_string(), total / 2);
+    let cut: Option<String> = ctx
+        .repository()
+        .with_client(move |c| {
+            Ok(c.query_opt(
+                "SELECT id FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL ORDER BY id OFFSET $3 LIMIT 1",
+                &[&app, &table, &middle],
+            )?
+            .map(|r| r.get(0)))
+        })
+        .map_err(retry)?;
+    Ok(match cut {
+        Some(cut) => vec![Range { after: None, to: Some(cut.clone()) }, Range { after: Some(cut), to: None }],
+        None => vec![Range { after: None, to: None }],
+    })
+}
+
+/// What a walk did, for the job's result.
+struct Walked {
+    done: i64,
+    batches: i64,
+    /// The longest a page's transaction took, from its first statement to its commit.
+    slowest: std::time::Duration,
+    /// How many pages took a second or more.
+    over_second: i64,
+}
+
+/// Reads every live row of a table, a page at a time, each page locked and handed to `work` in its own transaction. The table is walked in
+/// `ranges` of ids, a worker for each, so two pages are in flight at once. The job's own connection does the bookkeeping, which is
+/// the checkpoint of every range, the progress and the check for a cancel, after each page and off the path of the workers. A job that
+/// stops resumes each range where it was. A page that was written but not yet checkpointed is read again, and `work` leaves a row that
+/// is right as it is (a conversion of a number, a formula that holds the value), so no row is written twice.
+fn walk(ctx: &JobCtx, app: &str, table: &str, total: i64, page: i64, parallel: bool, work: PageWork) -> Result<Walked, JobError> {
+    let (mut ranges, mut done) = match resume_ranges(ctx) {
+        Some(found) => found,
+        None if parallel => (new_ranges(ctx, app, table, total, page)?, 0),
+        None => (vec![Range { after: None, to: None }], 0),
+    };
+    let repo = ctx.repository();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let list = SearchList::new(SEARCH_LIST_ROWS);
+    let mut walked = Walked { done: 0, batches: 0, slowest: std::time::Duration::ZERO, over_second: 0 };
+    let mut failure: Option<JobError> = None;
+    let (sender, receiver) = std::sync::mpsc::channel::<Result<(usize, Option<String>, i64, std::time::Duration), JobError>>();
+    std::thread::scope(|scope| {
+        for (n, range) in ranges.iter().enumerate() {
+            let (sender, stop, work, list) = (sender.clone(), &stop, work.clone(), &list);
+            let (app, table, range) = (app.to_string(), table.to_string(), range.clone());
+            scope.spawn(move || {
+                let mut after = range.after;
+                let mut pace = Pace::new(page);
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    let (a, t, from, to, work, asked) = (app.clone(), table.clone(), after.clone(), range.to.clone(), work.clone(), pace.rows());
+                    let started = std::time::Instant::now();
+                    let page_done = repo.with_client(move |c| {
+                        let mut tx = c.transaction()?;
+                        let rows: Vec<PageRow> = tx
+                            .query(
+                                "SELECT id, data, version FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL \
+                                 AND ($3::text IS NULL OR id > $3) AND ($4::text IS NULL OR id <= $4) ORDER BY id LIMIT $5 FOR UPDATE",
+                                &[&a, &t, &from, &to, &asked],
+                            )?
+                            .iter()
+                            .map(|r| (r.get(0), r.get(1), r.get(2)))
+                            .collect();
+                        work(&mut tx, &rows)?;
+                        tx.commit()?;
+                        Ok((rows.last().map(|r| r.0.clone()), rows.len() as i64))
+                    });
+                    match page_done {
+                        Ok((last, read)) => {
+                            if last.is_some() {
+                                after = last.clone();
+                            }
+                            let took = started.elapsed();
+                            pace.took(read, took);
+                            if sender.send(Ok((n, last, read, took))).is_err() || read < asked {
+                                break;
+                            }
+                            // The search list is emptied here, after the page has committed, and not inside the page.
+                            list.settle(repo, read);
+                            // A job gives some of its time back, so a person's write is not queued behind a page of a thousand.
+                            std::thread::sleep(took / YIELD_DIVISOR);
+                        }
+                        Err(e) => {
+                            let _ = sender.send(Err(retry(e)));
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+        drop(sender);
+        for message in receiver {
+            let stopped = failure.is_some();
+            match message {
+                Err(e) => {
+                    failure.get_or_insert(e);
+                }
+                Ok((n, last, read, took)) if !stopped => {
+                    done += read;
+                    walked.batches += 1;
+                    walked.slowest = walked.slowest.max(took);
+                    walked.over_second += i64::from(took >= std::time::Duration::from_secs(1));
+                    if last.is_some() {
+                        ranges[n].after = last;
+                    }
+                    let saved = (|| -> Result<(), JobError> {
+                        let cp = json!({ "ranges": ranges.iter().map(|r| json!({ "after": r.after, "to": r.to })).collect::<Vec<_>>(), "done": done });
+                        ctx.checkpoint(cp)?;
+                        ctx.progress(done, total.max(done))?;
+                        if ctx.cancelled()? {
+                            return Err(JobError::Cancelled);
+                        }
+                        Ok(())
+                    })();
+                    if let Err(e) = saved {
+                        failure.get_or_insert(e);
+                    }
+                }
+                Ok(_) => {}
+            }
+            if failure.is_some() {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    });
+    match failure {
+        Some(e) => Err(e),
+        None => {
+            walked.done = done;
+            Ok(walked)
+        }
+    }
+}
+
+/// The page statistics a walk adds to a job's result: the test of the limit on one batch reads them, and so can a person.
+fn walk_stats(w: &Walked) -> Value {
+    json!({ "batches": w.batches, "slowest_batch_ms": w.slowest.as_secs_f64() * 1000.0, "batches_over_one_second": w.over_second })
+}
+
 /// Writes the computed fields of `payload.fields` again for every record of a table, in run order.
 /// Each batch locks its records, evaluates the definition in force now, and writes only what changed, so
 /// a record written during the job (which already used the new definition) is left as it is.
@@ -116,70 +301,45 @@ pub fn recalc_field(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
     let index_fields: Vec<scaffoldry_engine::FieldSpec> = parse(&payload, "index_fields")?;
     let repo = ctx.repository();
     let total = count_rows(ctx, &app, &table)?;
-    let (mut after, mut done) = resume(ctx);
-    loop {
-        if ctx.cancelled()? {
-            return Err(JobError::Cancelled);
-        }
-        let (a, t, from) = (app.clone(), table.clone(), after.clone());
-        let (fields, formulas, rollups, index_fields) = (fields.clone(), formulas.clone(), rollups.clone(), index_fields.clone());
-        let (last, read) = repo
-            .with_client(move |c| {
-                let mut tx = c.transaction()?;
-                let rows = tx.query(
-                    "SELECT id, data, version FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL AND ($3::text IS NULL OR id > $3) \
-                     ORDER BY id LIMIT $4 FOR UPDATE",
-                    &[&a, &t, &from, &FIELD_BATCH],
-                )?;
-                let mut last: Option<String> = None;
-                let mut edits: Vec<RowEdit> = Vec::new();
-                for row in &rows {
-                    let (id, data, version): (String, Value, i32) = (row.get(0), row.get(1), row.get(2));
-                    let mut new = data.clone();
-                    for field in &fields {
-                        if let Some((_, expression)) = formulas.iter().find(|(f, _)| f == field) {
-                            crate::repository::apply_formula_list(&mut new, std::slice::from_ref(&(field.clone(), expression.clone())));
-                        } else if let Some(spec) = rollups.iter().find(|s| &s.field == field) {
-                            let value = crate::repository_links::aggregate(&mut tx, &id, spec)?;
-                            if let Some(map) = new.as_object_mut() {
-                                match value.and_then(serde_json::Number::from_f64) {
-                                    Some(n) => {
-                                        let whole = n.as_f64().is_some_and(|f| f.fract() == 0.0 && f.abs() < 9e15);
-                                        map.insert(field.clone(), if whole { Value::from(n.as_f64().unwrap_or(0.0) as i64) } else { Value::Number(n) });
-                                    }
-                                    None => {
-                                        map.remove(field);
-                                    }
-                                }
+    let (a, t, status_fields) = (app.clone(), table.clone(), fields.clone());
+    let work: PageWork = std::sync::Arc::new(move |tx, rows| {
+        let mut edits: Vec<RowEdit> = Vec::new();
+        for (id, data, version) in rows {
+            let mut new = data.clone();
+            for field in &fields {
+                if let Some((_, expression)) = formulas.iter().find(|(f, _)| f == field) {
+                    crate::repository::apply_formula_list(&mut new, std::slice::from_ref(&(field.clone(), expression.clone())));
+                } else if let Some(spec) = rollups.iter().find(|s| &s.field == field) {
+                    let value = crate::repository_links::aggregate(tx, id, spec)?;
+                    if let Some(map) = new.as_object_mut() {
+                        match value.and_then(serde_json::Number::from_f64) {
+                            Some(n) => {
+                                let whole = n.as_f64().is_some_and(|f| f.fract() == 0.0 && f.abs() < 9e15);
+                                map.insert(field.clone(), if whole { Value::from(n.as_f64().unwrap_or(0.0) as i64) } else { Value::Number(n) });
+                            }
+                            None => {
+                                map.remove(field);
                             }
                         }
                     }
-                    if new != data {
-                        edits.push(RowEdit { id: id.clone(), version, old: data, new, expected_version: None });
-                    }
-                    last = Some(id);
                 }
-                // The page is written in a few statements: the data, and the index rows of the fields whose value changed. A stored
-                // value is written again as it is, so the version stays and no history entry is made.
-                let mut stored = WriteCtx::system("recalc_field");
-                stored.index_fields = index_fields;
-                update_records_in_tx(&mut tx, &a, &t, edits, Mode::Stored, &stored)?;
-                tx.commit()?;
-                Ok((last, rows.len() as i64))
-            })
-            .map_err(retry)?;
-        done += read;
-        if last.is_some() {
-            after = last;
+            }
+            if &new != data {
+                edits.push(RowEdit { id: id.clone(), version: *version, old: data.clone(), new, expected_version: None });
+            }
         }
-        ctx.checkpoint(json!({ "after": after, "done": done }))?;
-        ctx.progress(done, total.max(done))?;
-        if read < FIELD_BATCH {
-            break;
-        }
-    }
+        // The page is written in a few statements: the data, and the index rows of the fields whose value changed. A stored
+        // value is written again as it is, so the version stays and no history entry is made.
+        let mut stored = WriteCtx::system("recalc_field");
+        stored.index_fields = index_fields.clone();
+        update_records_in_tx(tx, &a, &t, edits, Mode::Stored, &stored)?;
+        Ok(())
+    });
+    // The rows are written one at a time to nobody else's rows, so two ranges never wait for each other.
+    let walked = walk(ctx, &app, &table, total, FIELD_BATCH, true, work)?;
+    let done = walked.done;
     // Only the status rows this job set: a later approval has its own job and its own rows.
-    let (a, t, fields, job) = (app.clone(), table.clone(), fields.clone(), ctx.job_id());
+    let (a, t, fields, job) = (app.clone(), table.clone(), status_fields, ctx.job_id());
     repo.with_client(move |c| {
         c.execute(
             "UPDATE calc_status SET state = 'ready', updated_at = NOW() WHERE app_slug = $1 AND table_id = $2 AND field = ANY($3) AND job_id = $4",
@@ -188,7 +348,9 @@ pub fn recalc_field(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
         Ok(())
     })
     .map_err(retry)?;
-    ctx.result(json!({ "records": done }))
+    let mut result = walk_stats(&walked);
+    result["records"] = json!(done);
+    ctx.result(result)
 }
 
 /// Counts what a conversion would do, and keeps the first 50 of each kind. Nothing is written.
@@ -273,58 +435,36 @@ pub fn convert_field(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
     write.links = parse(&payload, "links")?;
     let repo = ctx.repository();
     let total = count_rows(ctx, &app, &table)?;
-    let (mut after, mut done) = resume(ctx);
-    loop {
-        if ctx.cancelled()? {
-            return Err(JobError::Cancelled);
-        }
-        let (a, t, f, from_id, w) = (app.clone(), table.clone(), field.clone(), after.clone(), write.clone());
-        let (last, read) = repo
-            .with_client(move |c| {
-                let mut tx = c.transaction()?;
-                let rows = tx.query(
-                    "SELECT id, data, version FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL AND ($3::text IS NULL OR id > $3) \
-                     ORDER BY id LIMIT $4 FOR UPDATE",
-                    &[&a, &t, &from_id, &(FIELD_BATCH / 2)],
-                )?;
-                let mut last: Option<String> = None;
-                let mut edits: Vec<RowEdit> = Vec::new();
-                for row in &rows {
-                    let (id, data, version): (String, Value, i32) = (row.get(0), row.get(1), row.get(2));
-                    last = Some(id.clone());
-                    let Some(old) = data.get(&f) else { continue };
-                    let mut new = data.clone();
-                    match convert_value(old, from, to) {
-                        Converted::Keep => continue,
-                        Converted::To(v) => {
-                            if let Some(m) = new.as_object_mut() {
-                                m.insert(f.clone(), v);
-                            }
-                        }
-                        Converted::Blank => {
-                            if let Some(m) = new.as_object_mut() {
-                                m.remove(&f);
-                            }
-                        }
+    // A table with rollups writes each row alone, as before, and in one range: the single-row write follows links to other rows,
+    // which a second range could be holding.
+    let parallel = write.computed.is_empty() && write.links.is_empty();
+    let (a, t, f) = (app.clone(), table.clone(), field.clone());
+    let work: PageWork = std::sync::Arc::new(move |tx, rows| {
+        let mut edits: Vec<RowEdit> = Vec::new();
+        for (id, data, version) in rows {
+            let Some(old) = data.get(&f) else { continue };
+            let mut new = data.clone();
+            match convert_value(old, from, to) {
+                Converted::Keep => continue,
+                Converted::To(v) => {
+                    if let Some(m) = new.as_object_mut() {
+                        m.insert(f.clone(), v);
                     }
-                    edits.push(RowEdit { id, version, old: data, new, expected_version: None });
                 }
-                // Each changed row is a normal write by the system, in the job's batch. The page is written in a few statements.
-                update_records_in_tx(&mut tx, &a, &t, edits, Mode::Record, &w)?;
-                tx.commit()?;
-                Ok((last, rows.len() as i64))
-            })
-            .map_err(retry)?;
-        done += read;
-        if last.is_some() {
-            after = last;
+                Converted::Blank => {
+                    if let Some(m) = new.as_object_mut() {
+                        m.remove(&f);
+                    }
+                }
+            }
+            edits.push(RowEdit { id: id.clone(), version: *version, old: data.clone(), new, expected_version: None });
         }
-        ctx.checkpoint(json!({ "after": after, "done": done }))?;
-        ctx.progress(done, total.max(done))?;
-        if read < FIELD_BATCH / 2 {
-            break;
-        }
-    }
+        // Each changed row is a normal write by the system, in the job's batch. The page is written in a few statements.
+        update_records_in_tx(tx, &a, &t, edits, Mode::Record, &write)?;
+        Ok(())
+    });
+    let walked = walk(ctx, &app, &table, total, FIELD_BATCH / 2, parallel, work)?;
+    let done = walked.done;
     let (a, t, f, job) = (app.clone(), table.clone(), field.clone(), ctx.job_id());
     repo.with_client(move |c| {
         c.execute(
@@ -334,7 +474,10 @@ pub fn convert_field(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
         Ok(())
     })
     .map_err(retry)?;
-    ctx.result(json!({ "records": done, "batch_id": batch_id }))
+    let mut result = walk_stats(&walked);
+    result["records"] = json!(done);
+    result["batch_id"] = json!(batch_id);
+    ctx.result(result)
 }
 
 

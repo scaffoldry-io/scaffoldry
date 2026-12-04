@@ -369,6 +369,36 @@ async fn a_run_that_stops_halfway_resumes_and_certifies_every_record_once() {
     assert_eq!(entries, 1, "the resumed run does not write a second entry");
 }
 
+// 8b. Bulk writes phase 4: the run says how many batches it made, the pages of 100 that age records into trash as well as the batches
+// that destroy. A report that said none of the first was wrong: the million test printed "0 batches" for a run of a thousand pages.
+#[tokio::test]
+async fn the_run_counts_every_page_that_ages_records_and_every_batch_that_destroys() {
+    let w = world().await;
+    let (s, b) = set_class_policy(&w, json!({ "keep_trash_days": 365, "max_record_age_days": 30, "on_expiry": "trash" })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let slug = w.slug.clone();
+    w.db.run(move |c| {
+        c.execute(
+            "INSERT INTO dataset_records (id, app_slug, data, ceds_mapping, is_ferpa_sensitive, table_id, created_at) \
+             SELECT 'aged-' || lpad(g::text, 4, '0'), $1, jsonb_build_object('_table_id', 'cases', 'title', 'A' || g), '{}'::jsonb, false, 'cases', NOW() - interval '100 days' \
+             FROM generate_series(1, 250) AS g",
+            &[&slug],
+        )
+        .unwrap();
+    });
+    let ids = trashed(&w, "bulk", 2_500, 400);
+    let state = w.state.clone();
+    let result = tokio::task::spawn_blocking(move || scaffoldry_server::purge::run(&state.repository, None)).await.unwrap().expect("the run");
+    assert_eq!(present(&w, &ids), 0, "the trash past its days is destroyed");
+    let aged: i64 = w.db.run({
+        let slug = w.slug.clone();
+        move |c| c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND id LIKE 'aged-%' AND deleted_at IS NOT NULL", &[&slug]).unwrap().get(0)
+    });
+    assert_eq!(aged, 250, "the old records are in trash");
+    // 250 aged records are three pages of 100, 100 and 50. 2,500 destroyed are three batches of 1,000, 1,000 and 500.
+    assert_eq!(result["batches"], 6, "{result}");
+}
+
 // 9. Every `DELETE FROM` on records, history, links, comments, and file references is inside `purge::destroy`.
 #[test]
 fn every_destroying_delete_is_in_the_purge_module() {

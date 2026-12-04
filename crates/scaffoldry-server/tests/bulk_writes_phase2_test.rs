@@ -294,3 +294,37 @@ async fn an_import_page_with_a_taken_key_rejects_that_row_and_writes_the_rest() 
     assert_eq!(job.state, "failed");
     assert!(job.error.unwrap_or_default().contains("this key is already used"));
 }
+
+fn many_rows(n: i64) -> String {
+    let mut csv = String::from("ref,who,amount,title\n");
+    for i in 1..=n {
+        csv.push_str(&format!("M-{i},m{i}@x.edu,{i},Many {i}\n"));
+    }
+    csv
+}
+
+// Bulk writes phase 4: an import sizes its pages by time. Every row takes a millisecond here, so a page of 1,000 is a second and the
+// import must write smaller pages, each about a quarter of a second.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_writes_smaller_pages_when_the_rows_are_slow() {
+    let w = world().await;
+    w.db.run(|c| common::slow_and_logged(c, "dataset_records", "INSERT", 1_000));
+    let job = import(&w, &many_rows(3_000), false).await;
+    assert_eq!(job.state, "done", "{:?}", job.error);
+    let sizes = w.db.run(|c| common::page_sizes(c, "dataset_records"));
+    assert_eq!(sizes.iter().sum::<i64>(), 3_000, "every row was written once: {sizes:?}");
+    assert_eq!(sizes[0], 1_000, "the first page is the size an import begins with: {sizes:?}");
+    assert!(sizes[1] <= 500 && sizes[2] <= 300, "a slow page makes the next ones smaller: {sizes:?}");
+}
+
+// Bulk writes phase 4: an import empties the search index's pending list itself, between its pages. The database is told to let the list
+// grow as long as it likes, so only the job can have emptied it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_empties_the_search_list_between_its_pages() {
+    let w = world().await;
+    w.db.run(common::long_search_list);
+    let job = import(&w, &many_rows(9_000), false).await;
+    assert_eq!(job.state, "done", "{:?}", job.error);
+    let after = w.db.run(common::pending_rows);
+    assert!(after < 4_500, "the import wrote 9,000 rows and the list holds {after} of them, so it was emptied on the way");
+}

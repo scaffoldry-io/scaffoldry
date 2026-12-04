@@ -2,6 +2,7 @@
 //! label. Each commits one batch at a time and saves a checkpoint, so a stopped job resumes.
 
 use crate::jobs::{JobCtx, JobError};
+use crate::pace::{Pace, SearchList, SEARCH_LIST_ROWS};
 use crate::repository_index::copy_batch;
 use scaffoldry_engine::{AppManifest, FieldSpec};
 use serde_json::{json, Value};
@@ -75,11 +76,13 @@ pub fn build_index(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
     let (slug, table) = (t.app_slug.clone(), t.table_id.clone());
     let total: i64 = repo.with_client(move |c| Ok(scaffoldry_data::records::count_live(c, &slug, &table)?)).map_err(retry)?;
     let (mut after, mut done) = resume_point(ctx);
+    let mut pace = Pace::new(t.batch);
     loop {
         if ctx.cancelled()? {
             return Err(JobError::Cancelled);
         }
-        let (slug, table, specs, from, size) = (t.app_slug.clone(), t.table_id.clone(), specs.clone(), after.clone(), t.batch);
+        let (slug, table, specs, from, size) = (t.app_slug.clone(), t.table_id.clone(), specs.clone(), after.clone(), pace.rows());
+        let started = std::time::Instant::now();
         let batch = repo
             .with_client(move |c| {
                 let mut tx = c.transaction()?;
@@ -88,12 +91,13 @@ pub fn build_index(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
                 Ok(b)
             })
             .map_err(retry)?;
+        pace.took(batch.read as i64, started.elapsed());
         done += batch.read as i64;
         if batch.last.is_some() {
             after = batch.last;
         }
         save(ctx, &after, done, total.max(done))?;
-        if (batch.read as i64) < t.batch {
+        if (batch.read as i64) < size {
             break;
         }
     }
@@ -132,6 +136,7 @@ pub fn recompute_flags(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> 
     let repo = ctx.repository();
     let (mut after, mut done) = resume_point(ctx);
     let (mut passes, mut changed_all) = (0i64, 0i64);
+    let (mut pace, list) = (Pace::new(size), SearchList::new(SEARCH_LIST_ROWS));
     let resumed_at = ctx.load_checkpoint().and_then(|cp| cp.get("wanted").and_then(Value::as_i64));
     loop {
         let (wanted, finished) = repo.flag_counts(&slug, &table).map_err(retry)?;
@@ -160,15 +165,18 @@ pub fn recompute_flags(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> 
             if ctx.cancelled()? {
                 return Err(JobError::Cancelled);
             }
-            let (s, t, n, k, from) = (slug.clone(), table.clone(), names.clone(), keep.clone(), after.clone());
+            let (s, t, n, k, from, asked) = (slug.clone(), table.clone(), names.clone(), keep.clone(), after.clone(), pace.rows());
+            let started = std::time::Instant::now();
             let page = repo
                 .with_client(move |c| {
                     let mut tx = c.transaction()?;
-                    let p = scaffoldry_data::records::reflag_page(&mut tx, &s, &t, &n, &k, from.as_ref().map(|(a, i)| (a.as_str(), i.as_str())), size)?;
+                    let p = scaffoldry_data::records::reflag_page(&mut tx, &s, &t, &n, &k, from.as_ref().map(|(a, i)| (a.as_str(), i.as_str())), asked)?;
                     tx.commit()?;
                     Ok(p)
                 })
                 .map_err(retry)?;
+            pace.took(page.read, started.elapsed());
+            list.settle(repo, page.changed);
             done += page.read;
             changed_all += page.changed;
             if page.last.is_some() {
@@ -178,7 +186,7 @@ pub fn recompute_flags(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> 
                 ctx.checkpoint(json!({ "created_at": at, "id": id, "done": done, "wanted": wanted }))?;
             }
             ctx.progress(done, total.max(done))?;
-            if page.read < size {
+            if page.read < asked {
                 break;
             }
         }

@@ -131,6 +131,7 @@ const SCHEMA_0124: &str = include_str!("../../scaffoldry-core/migrations/0124_ro
 const SCHEMA_0125: &str = include_str!("../../scaffoldry-core/migrations/0125_record_audience.sql");
 const SCHEMA_0126: &str = include_str!("../../scaffoldry-core/migrations/0126_system_users.sql");
 const SCHEMA_0127: &str = include_str!("../../scaffoldry-core/migrations/0127_flag_status.sql");
+const SCHEMA_0128: &str = include_str!("../../scaffoldry-core/migrations/0128_guard_checks_connections_first.sql");
 const SCHEMA_0098: &str = include_str!("../../scaffoldry-core/migrations/0098_flow_runs.sql");
 const SCHEMA_0069: &str = include_str!("../../scaffoldry-core/migrations/0069_grant_review.sql");
 const SCHEMA_0062: &str = include_str!("../../scaffoldry-core/migrations/0062_proposal_digest.sql");
@@ -1423,6 +1424,7 @@ impl PostgresRepository {
                             ("0125_record_audience.sql", SCHEMA_0125),
                             ("0126_system_users.sql", SCHEMA_0126),
                             ("0127_flag_status.sql", SCHEMA_0127),
+                            ("0128_guard_checks_connections_first.sql", SCHEMA_0128),
                             ("0098_flow_runs.sql", SCHEMA_0098),
                         ];
 

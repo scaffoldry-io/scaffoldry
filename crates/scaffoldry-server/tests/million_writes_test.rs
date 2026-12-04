@@ -30,11 +30,18 @@
 //! destroys them (`purge_expired`).
 //!
 //! A conversion and a recalculation of a million rows run to the end. Before bulk writes phase 3 each was stopped after 150 s through the
-//! cancel a person has, because each took over 20 minutes. Each takes about five minutes on a workstation and eight on a CI runner now.
+//! cancel a person has, because each took over 20 minutes.
 //!
 //! Each prints the time, the rows a second, the batches and the cost in statements for each operation. Each asserts that every row
-//! was written exactly once and that history, index rows and values match. No timing is asserted: this phase reports. A defect that
-//! the checks find is printed as a `DEFECT` line, and the phase that fixes it turns the line into an assertion. The import defect is an assertion now (bulk writes phase 2). The retention defect is still a line.
+//! was written exactly once and that history, index rows and values match.
+//!
+//! Bulk writes phase 4 asserts the limits, next to each operation, once the report is printed (a limit that fails is printed as
+//! `LIMIT FAILED`, and the test fails after the report). The limits do not move, and they hold on a CI runner:
+//! - convert, recalc, index build or re-tag of 1,000,000 rows: under five minutes, and at least 3,500 rows a second
+//! - import of 100,000 rows: under one minute
+//! - one batch transaction: under one second (the slowest interval between two moves of a job's progress)
+//! - a person's one PATCH while a bulk job runs: p95 at most 50 ms
+//! - the retention job runs once, in every run, so its lock is never taken over
 //!
 //! Statements are counted from the database's own counters, because `pg_stat_statements` needs `shared_preload_libraries` and the
 //! CI database does not load it. Each run reads `pg_stat_database` (transactions), `pg_stat_user_tables` (rows inserted, updated and
@@ -70,6 +77,18 @@ const RESTART: i64 = 20_000;
 /// `convert_field` reads 500 rows in each batch. The restart test stops it after ten.
 const CONVERT_BATCH: i64 = 500;
 const UPDATES: usize = 200;
+
+// The limits approved on 2026-12-04 (docs/plans/bulk-writes.md, "The targets"). They hold on a CI runner, which is slower than a
+// workstation, and they never move. A limit that fails with the right plan is not changed here: the numbers go to the owner of the plan.
+/// Convert, recalculate, build an index or re-tag 1,000,000 rows: under five minutes, and at least this many rows a second.
+const REWRITE_MAX: Duration = Duration::from_secs(300);
+const REWRITE_MIN_ROWS_PER_SEC: f64 = 3_500.0;
+/// Import 100,000 rows: under a minute.
+const IMPORT_MAX: Duration = Duration::from_secs(60);
+/// One batch transaction: under a second.
+const BATCH_MAX: Duration = Duration::from_secs(1);
+/// A person's single update while a bulk job runs: at most 50 ms at the 95th percentile.
+const PERSON_P95_MAX: Duration = Duration::from_millis(50);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The counters
@@ -251,6 +270,32 @@ fn minutes(d: Duration) -> String {
     format!("{:.0} min", d.as_secs_f64() / 60.0)
 }
 
+/// A limit that failed, said at once and kept: the test goes on to print its report, then fails (`print_report`). A limit is a hard
+/// assertion, and the numbers of the run are what an engineer needs when one fails.
+fn limit(broken: &mut Vec<String>, ok: bool, what: impl FnOnce() -> String) {
+    if !ok {
+        let what = what();
+        println!("million_writes: LIMIT FAILED: {what}");
+        broken.push(what);
+    }
+}
+
+/// One batch transaction is under a second: the slowest interval between two moves of the job's progress.
+fn limit_batches(broken: &mut Vec<String>, op: &Op) {
+    let Some(slowest) = op.slowest_batch else {
+        return limit(broken, false, || format!("{}: the job reported no batches, so its batch time cannot be held to a limit", op.name));
+    };
+    limit(broken, slowest < BATCH_MAX, || format!("{}: the slowest batch took {}, the limit is {} ({} batches of 1 s or more)", op.name, ms(slowest), ms(BATCH_MAX), op.over_second.unwrap_or(0)));
+}
+
+/// A job that rewrites a million rows: under five minutes, at least 3,500 rows a second, every batch under a second.
+fn limit_rewrite(broken: &mut Vec<String>, op: &Op) {
+    let rate = op.rows as f64 / op.total.as_secs_f64();
+    limit(broken, op.total < REWRITE_MAX, || format!("{}: {} rows took {}, the limit is {}", op.name, op.rows, secs(op.total), secs(REWRITE_MAX)));
+    limit(broken, rate >= REWRITE_MIN_ROWS_PER_SEC, || format!("{}: {rate:.0} rows a second, the limit is {REWRITE_MIN_ROWS_PER_SEC:.0}", op.name));
+    limit_batches(broken, op);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The app
 // ---------------------------------------------------------------------------------------------------------------------
@@ -266,6 +311,8 @@ struct World {
     started: Instant,
     ops: Vec<Op>,
     notes: Vec<String>,
+    /// The limits that failed. `print_report` fails the test with them once the report is out.
+    broken: Vec<String>,
     _db: common::TestDb,
 }
 
@@ -354,6 +401,7 @@ async fn world() -> World {
         started,
         ops: Vec::new(),
         notes: Vec::new(),
+        broken: Vec::new(),
         _db: db_guard,
     };
     let (s, body) = send(&w.app, "POST", &format!("/api/v1/workspaces/{WORKSPACE}/apps"), &w.token, Some(serde_json::to_value(&live).unwrap())).await;
@@ -530,7 +578,7 @@ impl World {
         assert_eq!(seen.state, "done", "{name}: {:?}", get_job(&self.state.repository, job).unwrap().map(|j| j.error));
         // Without its first interval, which holds the start of the job: its claim, and what it reads or plans before its first batch.
         let batches: Vec<Duration> = seen.intervals.iter().skip(1).copied().collect();
-        let op = Op {
+        let mut op = Op {
             name: name.to_string(),
             rows,
             total,
@@ -541,7 +589,17 @@ impl World {
             stats,
             attempts: Some(seen.attempts),
         };
-        println!("million_writes: {}: {} for {rows} rows, {} batches, {} attempt(s)", op.name, secs(total), seen.intervals.len(), seen.attempts);
+        // A job that walks the table in two ranges has two pages in flight, so the time between two moves of its progress is not the
+        // time of a page. It reports the time of each page's transaction, from its first statement to its commit, and the test reads that.
+        if let Some(result) = seen.result.as_ref().filter(|r| r.get("slowest_batch_ms").is_some()) {
+            op.batches = result["batches"].as_u64().map(|n| n as usize);
+            op.median_batch = None;
+            op.slowest_batch = result["slowest_batch_ms"].as_f64().map(|m| Duration::from_secs_f64(m / 1000.0));
+            op.over_second = result["batches_over_one_second"].as_u64().map(|n| n as usize);
+        }
+        // The batches the job counted, when it counts them. A run that has no progress a poll can see (the aging pages of the retention job) moves no
+        // interval, and that line used to say it made no batches.
+        println!("million_writes: {}: {} for {rows} rows, {} batches, {} attempt(s)", op.name, secs(total), op.batches.unwrap_or(seen.intervals.len()), seen.attempts);
         (op, seen)
     }
 
@@ -585,7 +643,7 @@ fn vacuum() {
 }
 
 fn print_report(test: &str, w: &World, extra: &[String]) {
-    println!("\n{test}: {ROWS} rows, 32 fields, 5 indexed. One run of each. No timing is limited in this phase.");
+    println!("\n{test}: {ROWS} rows, 32 fields, 5 indexed. One run of each. The limits of bulk writes phase 4 are asserted once this report is out.");
     println!("| Operation | Rows | Total | Rows/s | Batches | Median batch | Slowest batch | Batches of 1 s or more | Transactions/row | Scans/row | Rows written/row | WAL bytes/row |");
     println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for o in &w.ops {
@@ -625,6 +683,7 @@ fn print_report(test: &str, w: &World, extra: &[String]) {
         println!("{test}: {n}");
     }
     println!("{test}: the whole test took {}\n", secs(w.started.elapsed()));
+    assert!(w.broken.is_empty(), "{} limit(s) failed:\n{}", w.broken.len(), w.broken.join("\n"));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -663,6 +722,8 @@ async fn million_writes_convert() {
         db(move |c| c.query_one("SELECT count(*), count(DISTINCT record_id) FROM record_history WHERE app_slug = $1 AND batch_id = $2", &[&s, &batch]).map(|r| (r.get(0), r.get(1))).unwrap())
     };
     assert_eq!((history, distinct), (done, done), "history holds one entry for each converted row, in the job's batch");
+    // The limit: a million rows in under five minutes, at 3,500 rows a second or more, in batches of under a second.
+    limit_rewrite(&mut w.broken, &op);
     w.ops.push(op);
 
     // 2. A conversion stops after ten batches and starts again. It converts a second table, so the test fits its hour.
@@ -724,6 +785,8 @@ async fn million_writes_convert() {
         checkpoint_at_stop.map(|c| c.to_string()).unwrap_or_default(),
         RESTART - converted_at_stop
     ));
+    // The limit on a batch holds across a restart too.
+    limit_batches(&mut w.broken, &op);
     w.ops.push(op);
 
     print_report("million_writes_convert", &w, &extra);
@@ -775,7 +838,8 @@ async fn million_writes_recalc() {
     }
     let alone_stats = settled_stats(true).minus(&alone_before);
     assert_eq!(alone_stats.table("dataset_records").1, UPDATES as i64, "one update of one record writes one row of the table");
-    // Spread across the time the job takes: 200 updates, one in about 1.2 s, against a job of about five minutes.
+    // Spread across the time the job takes: one update in about 1.2 s for as long as the job runs, and at least 200 in all, so the
+    // 95th percentile is taken over the whole job and not over its first minutes.
     let pace = Duration::from_millis(1_200);
     let mut during: Vec<(Duration, bool)> = Vec::new();
     let (app, token) = (w.app.clone(), w.token.clone());
@@ -784,8 +848,13 @@ async fn million_writes_recalc() {
             let (during, person, bump, version) = (&mut during, &mut person, &mut bump, &mut version);
             let base = base.clone();
             async move {
-                for _ in 0..UPDATES {
+                let mut n = 0;
+                loop {
                     let running = !finished.load(Ordering::SeqCst);
+                    if !running && n >= UPDATES {
+                        break;
+                    }
+                    n += 1;
                     let body = update(person, bump, version);
                     let started = Instant::now();
                     let (s, v) = send(&app, "PATCH", &base, &token, Some(body)).await;
@@ -801,9 +870,9 @@ async fn million_writes_recalc() {
     let done = op.rows;
     assert_eq!(op.attempts, Some(1), "the job ran once");
     assert!(done > 0, "the job passed some rows");
-    // The person had already written one row, and the job leaves a row that is right as it is. The window holds the person's 200 writes.
+    // The person had already written one row, and the job leaves a row that is right as it is. The window holds all of the person's writes.
     let passed_person_row = i64::from(person_rank <= done);
-    assert_eq!(op.stats.table("dataset_records").1 - UPDATES as i64, done - passed_person_row, "the job writes each row it passed exactly once, but the one the person had written");
+    assert_eq!(op.stats.table("dataset_records").1 - during.len() as i64, done - passed_person_row, "the job writes each row it passed exactly once, but the one the person had written");
     assert_eq!(
         w.count("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND table_id = 't1' AND (data->>'calc')::float8 IS DISTINCT FROM (data->>'amount')::float8 * 3"),
         ROWS - done - (1 - passed_person_row),
@@ -812,6 +881,13 @@ async fn million_writes_recalc() {
     let all: Vec<Duration> = during.iter().map(|(d, _)| *d).collect();
     let live: Vec<Duration> = during.iter().filter(|(_, running)| *running).map(|(d, _)| *d).collect();
     assert!(!live.is_empty(), "at least one update ran while the job did");
+    // The limits: a million rows in under five minutes at 3,500 rows a second or more, in batches of under a second, and a person's
+    // update stays inside 50 ms at the 95th percentile while the job runs.
+    limit_rewrite(&mut w.broken, &op);
+    let during_p95 = p95(&live);
+    limit(&mut w.broken, during_p95 <= PERSON_P95_MAX, || {
+        format!("a person's update while recalc_field ran: p95 {}, the limit is {} ({} updates while the job ran)", ms(during_p95), ms(PERSON_P95_MAX), live.len())
+    });
     w.ops.push(op);
 
     // 2. A field becomes sortable. Its index is built from the data.
@@ -823,6 +899,7 @@ async fn million_writes_recalc() {
     assert_eq!(op.stats.table("record_index").0, ROWS, "one index row for each row");
     assert_eq!(w.count("SELECT count(*) FROM record_index WHERE app_slug = $1 AND field = 'f01'"), ROWS);
     assert_eq!(w.count("SELECT count(*) FROM index_status WHERE app_slug = $1 AND field = 'f01' AND state = 'ready'"), 1);
+    limit_rewrite(&mut w.broken, &op);
     w.ops.push(op);
     // After every write above, each row's index rows hold what its data holds.
     for (field, column, expr) in INDEXED.into_iter().chain([MADE_SORTABLE]) {
@@ -830,10 +907,10 @@ async fn million_writes_recalc() {
     }
 
     // The person's updates.
-    extra.push(format!("million_writes_recalc: one person updating one record {UPDATES} times, each a PATCH through the API, before and during the recalculation:"));
+    extra.push("million_writes_recalc: one person updating one record, each a PATCH through the API, before and during the recalculation:".to_string());
     extra.push("| When | Updates | Median | p95 | Slowest |".to_string());
     extra.push("| --- | --- | --- | --- | --- |".to_string());
-    for (when, d) in [("alone, before the job", &alone), ("while the job ran", &live), ("all of the second 200", &all)] {
+    for (when, d) in [("alone, before the job", &alone), ("while the job ran", &live), ("all of the second run, after the job too", &all)] {
         extra.push(format!("| {when} | {} | {} | {} | {} |", d.len(), ms(median(d).unwrap()), ms(p95(d)), ms(*d.iter().max().unwrap())));
     }
     print_report("million_writes_recalc", &w, &extra);
@@ -894,6 +971,7 @@ async fn million_writes_flags_import() {
         db(move |c| c.query_one("SELECT wanted, done FROM flag_status WHERE app_slug = $1 AND table_id = 't1'", &[&s]).map(|r| (r.get(0), r.get(1))).unwrap())
     };
     assert_eq!(stale, (1, 1), "the table is no longer behind");
+    limit_rewrite(&mut w.broken, &op);
     w.ops.push(op);
     vacuum();
 
@@ -920,6 +998,9 @@ async fn million_writes_flags_import() {
     println!("million_writes: imported rows with no value in the formula field: {no_calc} of {IMPORT}");
     assert_eq!(missing_index, 0, "every imported row has an index row for each of the five indexed fields, holding its value");
     assert_eq!(no_calc, 0, "every imported row holds the value of the formula field");
+    // The limits: 100,000 rows in under a minute, in batches of under a second.
+    limit(&mut w.broken, op.total < IMPORT_MAX, || format!("{}: {IMPORT} rows took {}, the limit is {}", op.name, secs(op.total), secs(IMPORT_MAX)));
+    limit_batches(&mut w.broken, &op);
     w.ops.push(op);
 
     print_report("million_writes_flags_import", &w, &extra);
@@ -1002,14 +1083,10 @@ async fn million_writes_purge() {
         db(move |c| c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND deleted_at IS NOT NULL", &[&s]).unwrap().get::<_, i64>(0))
     };
     let job = enqueue(&w.state.repository, "purge_expired", json!({}), "scheduler@scaffoldry.internal", None).expect("queued");
-    let (op, _) = w.just_run("purge_expired, first run: ages 100,000 rows into trash, in one transaction", AGED, job, Some("SELECT count(*) FROM purge_pending WHERE done")).await;
-    if op.attempts != Some(1) {
-        w.notes.push(format!(
-            "DEFECT: the retention job ran {} times. It holds its lock for 60 seconds, renews it only between batches, and this run was one transaction of {} seconds, so a second worker took the job over while it ran.",
-            op.attempts.unwrap_or(0),
-            op.total.as_secs()
-        ));
-    }
+    let (op, _) = w.just_run("purge_expired, first run: ages 100,000 rows into trash, 100 to a transaction", AGED, job, Some("SELECT count(*) FROM purge_pending WHERE done")).await;
+    assert_eq!(op.attempts, Some(1), "the retention job ran once: its lock is renewed after every page of 100 rows it ages, so no second worker takes it over");
+    assert_eq!(op.batches, Some((AGED / scaffoldry_server::purge::AGE_BATCH) as usize), "the report counts the pages of 100 that aged the rows");
+    limit_batches(&mut w.broken, &op);
     assert_eq!(aged_trashed(&w), AGED, "the aged rows are in trash");
     assert_eq!(aged_live(&w), 0, "and none is live");
     assert_eq!(w.count("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND table_id = 't1' AND deleted_at IS NOT NULL"), TRASHED_BY_HAND, "the policy of the other workspace left the 200 trashed by hand where they were");
@@ -1022,9 +1099,8 @@ async fn million_writes_purge() {
     };
     let job = enqueue(&w.state.repository, "purge_expired", json!({}), "scheduler@scaffoldry.internal", None).expect("queued");
     let (op, _) = w.just_run("purge_expired, second run: destroys 100,000 trashed rows", AGED, job, Some("SELECT count(*) FROM purge_pending WHERE done")).await;
-    if op.attempts != Some(1) {
-        w.notes.push(format!("DEFECT: the retention job ran {} times in its second run.", op.attempts.unwrap_or(0)));
-    }
+    assert_eq!(op.attempts, Some(1), "the second run ran once");
+    limit_batches(&mut w.broken, &op);
     assert_eq!(op.stats.table("dataset_records").2, AGED, "every trashed row is deleted exactly once");
     assert_eq!(aged_trashed(&w), 0, "nothing is left in trash");
     assert_eq!(w.live_rows(), ROWS - TRASHED_BY_HAND, "the million table lost only the 200 a person trashed");

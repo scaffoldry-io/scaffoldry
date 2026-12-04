@@ -397,3 +397,114 @@ The restart test killed the worker with 5,500 of 20,000 rows converted. The lock
 ```
 
 The DELETE route trashed 200 records in 3.1 s (median 14.6 ms, p95 20.2 ms). The whole test took 1,572 s.
+
+## Phase 4: the limits
+
+Measured on 2026-12-04 on the workstation (four cores, Postgres 16 on port 5433, default settings), release build. **The runs of the four legs at 1,000,000 rows were not completed.** A 1,000,000-row test database is 7.2 GB, and the disk of this session had 8.3 GB free, so the first leg filled it at the end of the load and was stopped on purpose. The numbers below are at 500,000 rows, and one load of 1,000,000 rows. A run at 1,000,000 rows on a machine with 20 GB free is still to be done.
+
+### What was slow, and what changed
+
+| Cause | Evidence | Fix |
+| --- | --- | --- |
+| Imported record ids were random (`rec_` and 16 hex digits of a v4 UUID) | Inserts and id-ordered walks touched random pages of the table and of its primary key. Loading 1,000,000 rows took 567 to 630 s, 34 to 41 s a file of 100,000 and flat, and 35 convert batches took a second or more | `scaffoldry_data::records::new_record_id()`: `rec_`, 12 hex digits of the unix milliseconds, 20 hex digits (80 bits) of randomness. 36 characters. Time-ordered, so inserts and walks have locality. Unique across the system by the primary key, and not guessable (80 random bits). The time is not a secret, since `created_at` shows it. |
+| The writer guard compared every old row to its new row before it asked whether any connection names the app | At 500,000 rows the guard's statement took 40 s of the 103 s the update statements took. (In a database of one app, on its own, the guard cost 1% of an update of 20,000 rows. The cost showed in the job, not in isolation.) | Migration 0128: the guard asks first whether any app in the statement has a connection, and returns if none has. Same rule, same error `P0409`, same `scaffoldry.sync_writer` bypass. `bulk_writes_phase4_test` shows it still refuses insert, update, trash and delete on a connected dataset, refuses a statement that touches a connected app and an unconnected one, and allows the sync. |
+| One backend does the work of a page, and the GIN index and four btrees take three quarters of it | One stream in the database alone: 6,700 rows a second. Two streams: 13,000. Three: 15% more, and pages of 1.4 to 2.4 s | `convert_field` and `recalc_field` walk the table in two id ranges at once (`calc_jobs.rs`, `walk`). Checkpoints name each range. A checkpoint from before this change resumes as one range. |
+| The retention job's first run was one transaction of 235 to 310 s against a lock of 60 s | The job ran twice | The aging runs in pages of 100 rows, each its own transaction, and each page renews the lock. `million_writes_purge` asserts the job ran once, in both runs. |
+
+### Numbers
+
+500,000 rows, one run of each (scratch copy of `million_writes`). The first row of each pair is before phase 4, from the 1,000,000-row phase 3 run, and is not the same size.
+
+| Operation | Phase 3 (1,000,000 rows) | Phase 4 (500,000 rows) | Slowest batch | Person p95 during |
+| --- | --- | --- | --- | --- |
+| `recalc_field`, one range, new ids and guard | 3,346 rows/s | 5,301 rows/s | 1,634 ms | 129.8 ms |
+| `recalc_field`, two ranges, new ids and guard | | 9,588 rows/s | 918 ms | 77.7 ms |
+| `recalc_field`, two ranges, each worker rests half a page's time (the code as committed) | | 6,593 rows/s | 2,342 ms | 53.9 ms |
+| `build_index` | 11,003 rows/s | 18,067 rows/s | 604 ms | |
+| `convert_field`, new ids only (1,000,000 rows) | 3,175 rows/s, slowest 14 s | 4,376 rows/s, slowest 2.4 s | 2.4 s | |
+| Import, one file of 100,000 rows, into 0 to 900,000 rows | 84 s | 36 to 39 s | | |
+| `purge_expired` aging, 30,000 rows | 235 s for 100,000 | 62 s for 30,000, in 300 pages | 504 ms | |
+| `purge_expired` destroy, 30,000 rows | 12 s for 100,000 | 2.6 s | 85 ms | |
+
+A person's PATCH, alone: median 22 to 28 ms, p95 30 to 40 ms. Of that, the statement is 3 ms. The rest is the server's own work (authorization, the manifest, validation of the fields).
+
+### Where the limits stand
+
+| Limit | Result on the workstation | Holds? |
+| --- | --- | --- |
+| Convert, recalc, index build, re-tag of 1,000,000 rows under 5 minutes and 3,500 rows a second | Recalc 6,593 to 9,588 and build_index 18,067 at 500,000. Convert 4,376 at 1,000,000 (before the guard and walker changes). At 1,000,000 not measured with the final code. | Probably. Not shown. |
+| Import of 100,000 rows under 1 minute | 36 to 39 s here. A CI runner is about 1.25 times slower: 45 to 49 s. | Yes, without 2x headroom |
+| One batch transaction under 1 s | Purge 0.5 s, build_index 0.6 s, recalc 0.9 to 2.3 s | Not shown. Recalc has a slow batch in two of three runs |
+| A person's PATCH during a bulk job: p95 at most 50 ms | 53.9 ms with the rest, 77.7 ms without. Alone: 30 to 40 ms. | **No** |
+| Retention job runs once | One attempt in both runs | Yes |
+
+The person's p95 is limited by the cost of one PATCH alone (p95 30 to 40 ms here, and a CI runner is slower). To hold 50 ms during a job on CI, the PATCH itself must get cheaper: its authorization and manifest work are the next place to look.
+
+## Phase 4: the tail, at 1,000,000 rows on CI and at 300,000 rows here
+
+### What CI showed
+
+The four legs at 1,000,000 rows passed on throughput and totals. They failed on the tail.
+
+| Operation | Time | Rows/s | Slowest batch | Batches of 1 s or more |
+| --- | --- | --- | --- | --- |
+| `convert_field` | 233 s | 4,285 | 2,190 ms (1,677 ms on the restarted table) | 14 |
+| `recalc_field` | 138 s | 7,230 | 2,510 ms | 6 |
+| `recompute_flags` | 252 s | 3,971 | 1,929 ms | 22 |
+| `import_run`, 100,000 rows | 50.9 s | | 1,108 ms | |
+| `build_index` | | | 806 ms | 0 |
+
+A person's PATCH alone: median 15.7 ms, p95 17.1 ms. During `recalc_field`: median 23.4 ms, p95 252.9 ms, slowest 825 ms. The limit is p95 at most 50 ms. The purge legs passed. CI runners differ by about 1.6 times between legs.
+
+The earlier reading, "the PATCH must get cheaper" (also written in the phase 4 section above), was wrong. The PATCH alone is 17 ms at p95 on CI.
+
+### Root cause of the slow batches
+
+`dataset_records.search` is a generated `tsvector` with a GIN index. GIN keeps new entries in a pending list, up to `gin_pending_list_limit` (4 MB, about 5,500 of these rows). The write that crosses the limit empties the whole list inside its own transaction. That write is one batch of a bulk job, so that batch takes the cost of the flush: about 370 ms at 300,000 rows, and more as the index grows.
+
+Evidence, at 300,000 rows:
+- Page times were two groups, not a spread. A batch was either quick or 500 ms or more.
+- 51 of 51 slow pages overlapped a moment when the pending list shrank. No quick page did.
+- The database logged no row-lock wait of 50 ms or more. The job's pages were not waiting on locks.
+- With the job emptying the list itself every 4,000 rows (outside any page transaction), 0 of 300 pages reached 400 ms. Before, 47 did. Throughput was 6,871 rows/s against 6,790.
+- A test sets the index option `gin_pending_list_limit=1000000` so the database never empties the list on its own. Then only the job can have emptied it, and the test shows it did.
+
+### Root cause of the PATCH tail
+
+The slow PATCHes were waiting in `COMMIT` for the WAL to reach disk (`IO:WALSync`, `LWLock:WALWrite`). They line up with checkpoint sync phases. A job writes 8.6 to 12 KB of WAL per row, against `max_wal_size` of 1 GB, so checkpoints come every 9 to 15 s and the log says "checkpoints are occurring too frequently". The largest tails before the fix (290 to 601 ms) also lined up with the in-transaction GIN flush, which holds the WAL writer.
+
+Ruled out:
+- Row-lock waits (none of 50 ms or more).
+- CPU (the runner had idle cores).
+- The cost of the PATCH (17 ms alone on CI).
+
+### What changed
+
+- `pace.rs`: `Pace` sizes a batch by time. The target is 250 ms. It only ever shrinks from the size the job began with, by at most half a step, and comes back a quarter at a time. A short last page says nothing about speed and is ignored.
+- `pace.rs`: `SearchList` counts rows written and, every 4,000 rows, the job calls `gin_clean_pending_list` between two pages. An error there is ignored, since the database would have emptied the list itself.
+- Used by `walk` (convert and recalc), `recompute_flags`, import and `build_index`. `build_index` takes `Pace` only.
+- The purge test printed "0 batches" for the first run because it counted progress moves, and that job reports by page. The job's own count was right. The test now prints the job's count and asserts it equals the number of pages.
+
+No limit was changed. Authorization, the writer guard and row locking are untouched.
+
+### Before and after, 300,000 rows, one runner
+
+| Operation | Before: slowest batch | After: slowest batch | Before: rows/s | After: rows/s | Batches of 1 s or more (both) |
+| --- | --- | --- | --- | --- | --- |
+| `convert_field` | 936 ms | 380 ms | 5,130 | 5,450 | 0 |
+| `recalc_field` | 693 ms | 412 ms | 5,909 | 5,728 | 0 |
+| `recompute_flags` | 805 ms | 613 ms | 7,781 | 7,495 | 0 |
+| `build_index` | 807 ms | 606 ms | 17,872 | 18,113 | 0 |
+| `import_run`, 100,000 rows | 706 ms | 606 ms | 2,876 | 2,572 | 0 |
+| `purge_expired`, first run | 577 ms | 596 ms | 470 | 463 | |
+
+The limit is 3,500 rows/s for the walks. Divided by 1.6 for a slower runner, convert here gives 3,400 and recalc 3,580, so convert has no headroom on paper. CI's own convert run, before the change, was 4,285 rows/s. Import has its own limit, 100,000 rows in a minute: 11.7 s here, 50.9 s on CI before the change. Import was 2,876 rows/s before and 2,572 after in these single runs, and that difference is within the 1.6 times spread between runners.
+
+### What this does not show
+
+- **The 300,000-row run on this runner did not reproduce CI's batches of 1 s or more.** The before run had none. The root cause rests on the controlled runs above (slow pages and list drains overlap, and a job that empties the list removes them), not on a reproduction of CI's numbers.
+- **The person's p95 during a job is not shown to be under 50 ms.** Over about 240 samples it was 43 to 45 ms after the change, and the largest PATCH fell from 290 to 601 ms to 85 to 246 ms. In the one million-test run with 39 samples it was 73.8 ms after (a `LIMIT FAILED`) and 39.8 ms before. A p95 over 39 samples is one or two requests. Checkpoint timing sets this tail, and it is not under the job's control.
+- The explicit flush adds about 35 to 45% WAL per row. Throughput did not drop in the A/B runs.
+- No run at 1,000,000 rows was possible here (7.2 GB database, 8 GB free). The CI run of this commit is the test.
+
+Options not taken: asynchronous commit for the person's PATCH (a durability change for little gain), and a larger `max_wal_size` on the CI database or in deployment (an environment decision; it removes the frequent checkpoints, and is the next thing to try if the p95 limit fails on CI).

@@ -414,3 +414,78 @@ async fn a_raised_label_protects_a_read_before_the_flag_job_has_run() {
     };
     assert_eq!(stored, 200, "the job raised every record that holds the field");
 }
+
+// 6. Bulk writes phase 4: the flag job sizes its pages by time. Every row it sets takes a millisecond here, so a page of 1,000 is a second
+// and the job must write smaller pages, each about a quarter of a second.
+#[tokio::test]
+async fn the_flag_job_writes_smaller_pages_when_the_rows_are_slow() {
+    let _db = common::TestDb::new();
+    let w = world().await;
+    fill(&w.slug, 3_000);
+    db(|c| common::slow_and_logged(c, "dataset_records", "UPDATE", 1_000));
+    let slug = w.slug.clone();
+    db(move |c| c.execute("INSERT INTO flag_status (app_slug, table_id, wanted, done) VALUES ($1, 't1', 1, 0)", &[&slug]).unwrap());
+    w.state.labels.write().unwrap().insert(
+        (w.slug.clone(), "t1".to_string(), "plain_text".to_string()),
+        DataLabel { ferpa_sensitive: true, note: "sensitive".into(), set_by: "compliance@state.edu".into(), categories: Vec::new() },
+    );
+    let repo = repo();
+    let id = scaffoldry_server::jobs::enqueue(&repo, "recompute_flags", json!({ "app_slug": w.slug, "table_id": "t1", "batch_size": 1000 }), "compliance@state.edu", None).unwrap();
+    let runner = JobRunner::start(&repo, JOB_KINDS, JobConfig { state: Some(scaffoldry_server::jobs::JobState(w.state.clone())), ..fast() }).unwrap();
+    let job = wait_for_job(&repo, id);
+    runner.stop();
+    assert_eq!(job.state, "done", "{:?}", job.error);
+    let sizes = db(|c| common::page_sizes(c, "dataset_records"));
+    assert_eq!(sizes.iter().sum::<i64>(), 3_000, "every row was set once: {sizes:?}");
+    assert_eq!(sizes[0], 1_000, "the first page is the size the job was given: {sizes:?}");
+    assert!(sizes[1] <= 500 && sizes[2] <= 300, "a slow page makes the next ones smaller: {sizes:?}");
+}
+
+// 7. Bulk writes phase 4: the flag job empties the search index's pending list itself, between its pages. The database is told to
+// let the list grow as long as it likes, so only the job can have emptied it.
+#[tokio::test]
+async fn the_flag_job_empties_the_search_list_between_its_pages() {
+    let _db = common::TestDb::new();
+    let w = world().await;
+    db(common::long_search_list);
+    fill(&w.slug, 9_000);
+    let before = db(common::pending_rows);
+    assert!(before >= 9_000, "the rows wait in the list: {before}");
+    let slug = w.slug.clone();
+    db(move |c| c.execute("INSERT INTO flag_status (app_slug, table_id, wanted, done) VALUES ($1, 't1', 1, 0)", &[&slug]).unwrap());
+    w.state.labels.write().unwrap().insert(
+        (w.slug.clone(), "t1".to_string(), "plain_text".to_string()),
+        DataLabel { ferpa_sensitive: true, note: "sensitive".into(), set_by: "compliance@state.edu".into(), categories: Vec::new() },
+    );
+    let repo = repo();
+    let id = scaffoldry_server::jobs::enqueue(&repo, "recompute_flags", json!({ "app_slug": w.slug, "table_id": "t1", "batch_size": 1000 }), "compliance@state.edu", None).unwrap();
+    let runner = JobRunner::start(&repo, JOB_KINDS, JobConfig { state: Some(scaffoldry_server::jobs::JobState(w.state.clone())), ..fast() }).unwrap();
+    let job = wait_for_job(&repo, id);
+    runner.stop();
+    assert_eq!(job.state, "done", "{:?}", job.error);
+    let after = db(common::pending_rows);
+    assert!(after < 4_500, "the job wrote 9,000 rows and the list holds {after} of them, so it was emptied on the way (without that it holds {})", before + 9_000);
+}
+
+// 8. Bulk writes phase 4: the index build sizes its pages by time too. A record of this table has four index rows, each takes a quarter of a
+// millisecond, so a page of 1,000 records is a second.
+#[tokio::test]
+async fn the_index_build_writes_smaller_pages_when_the_rows_are_slow() {
+    let _db = common::TestDb::new();
+    let w = world().await;
+    approve_sort_on_score(&w, 3_000).await;
+    db(|c| common::slow_and_logged(c, "record_index", "INSERT", 250));
+    let repo = repo();
+    let id = job_of(&w.slug, "score");
+    db(move |c| c.execute("UPDATE jobs SET payload = payload || '{\"batch_size\": 1000}'::jsonb WHERE id = $1", &[&id]).unwrap());
+    let runner = JobRunner::start(&repo, JOB_KINDS, fast()).unwrap();
+    let job = wait_for_job(&repo, id);
+    runner.stop();
+    assert_eq!(job.state, "done", "{:?}", job.error);
+    let index_rows = db(|c| common::page_sizes(c, "record_index"));
+    let per_record = index_rows.iter().sum::<i64>() / 3_000;
+    assert_eq!(per_record, 4, "four index rows for each record: {index_rows:?}");
+    let sizes: Vec<i64> = index_rows.iter().map(|n| n / per_record).collect();
+    assert_eq!(sizes[0], 1_000, "the first page is the size the job was given: {sizes:?}");
+    assert!(sizes[1] <= 500 && sizes[2] <= 300, "a slow page makes the next ones smaller: {sizes:?}");
+}
