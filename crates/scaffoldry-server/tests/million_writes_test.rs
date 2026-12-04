@@ -597,7 +597,9 @@ impl World {
             op.slowest_batch = result["slowest_batch_ms"].as_f64().map(|m| Duration::from_secs_f64(m / 1000.0));
             op.over_second = result["batches_over_one_second"].as_u64().map(|n| n as usize);
         }
-        println!("million_writes: {}: {} for {rows} rows, {} batches, {} attempt(s)", op.name, secs(total), seen.intervals.len(), seen.attempts);
+        // The batches the job counted, when it counts them. A run that has no progress a poll can see (the aging pages of the retention job) moves no
+        // interval, and that line used to say it made no batches.
+        println!("million_writes: {}: {} for {rows} rows, {} batches, {} attempt(s)", op.name, secs(total), op.batches.unwrap_or(seen.intervals.len()), seen.attempts);
         (op, seen)
     }
 
@@ -1083,6 +1085,7 @@ async fn million_writes_purge() {
     let job = enqueue(&w.state.repository, "purge_expired", json!({}), "scheduler@scaffoldry.internal", None).expect("queued");
     let (op, _) = w.just_run("purge_expired, first run: ages 100,000 rows into trash, 100 to a transaction", AGED, job, Some("SELECT count(*) FROM purge_pending WHERE done")).await;
     assert_eq!(op.attempts, Some(1), "the retention job ran once: its lock is renewed after every page of 100 rows it ages, so no second worker takes it over");
+    assert_eq!(op.batches, Some((AGED / scaffoldry_server::purge::AGE_BATCH) as usize), "the report counts the pages of 100 that aged the rows");
     limit_batches(&mut w.broken, &op);
     assert_eq!(aged_trashed(&w), AGED, "the aged rows are in trash");
     assert_eq!(aged_live(&w), 0, "and none is live");
