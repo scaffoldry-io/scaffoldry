@@ -139,8 +139,8 @@ The limits are hard assertions in `million_writes_test.rs`, each next to its ope
 
 What remains:
 - **The four legs at 1,000,000 rows have not run.** The session's disk could not hold a 7.2 GB database. Run each leg on a machine with 20 GB free, and read the CI time of each against the 37 minute budget.
-- **A person's PATCH during a job has a p95 of 53.9 ms** on the workstation, against 50 ms. Alone it is 30 to 40 ms. The PATCH itself must get cheaper first: 20 ms of it is the server's own work, not the database.
-- **The slowest batch of `recalc_field` is 0.9 to 2.3 s** in the runs at 500,000 rows. Likely cause: the GIN index flushes its pending list (4 MB) inside whichever statement fills it.
+- **Batches of 1 s or more: root cause found, fix in, not yet shown on CI.** CI at 1,000,000 rows showed slowest batches of 1.9 to 2.5 s. The cause is the GIN pending list emptying inside a page's transaction. The jobs now empty it between pages (`pace.rs`, every 4,000 rows) and size batches by time (250 ms target, shrink only). At 300,000 rows no batch took 1 s, and the slowest fell from 936 to 380 ms on convert. The CI run is the test.
+- **A person's PATCH during a job: p95 limit of 50 ms not shown.** CI measured 252.9 ms during `recalc_field` and 17.1 ms alone, so the PATCH is not the cost: its commit waits on WAL fsync during checkpoint syncs, which a job causes by writing 8 to 12 KB of WAL per row. After the fix the largest PATCH fell from 290 to 601 ms to 85 to 246 ms, and p95 was 43 to 45 ms over 240 samples, but one 39-sample run gave 73.8 ms. If CI still fails, raise `max_wal_size` on the CI database (an environment change), not the limit.
 - No Postgres setting was changed. Raising `max_wal_size` gave almost nothing, and a larger `gin_pending_list_limit` would slow search.
 
 ## Phase 5 — changing many rows in one action
