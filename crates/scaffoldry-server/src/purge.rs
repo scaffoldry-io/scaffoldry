@@ -384,6 +384,8 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
     let apps = repo.with_client(|c| covered_apps(c, None)).map_err(|e| e.to_string())?;
     let mut budget = max_batches;
     let mut finished = Vec::new();
+    // How long the longest batch's transaction took, and how many ran, for the job's result.
+    let (mut slowest, mut batches) = (std::time::Duration::ZERO, 0i64);
     for (slug, policy) in apps {
         let open: Option<(Uuid, Value)> = repo
             .with_client({
@@ -430,9 +432,10 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
             let ctx = crate::repository::WriteCtx::new(ACTOR, crate::repository::ActorKind::System);
             loop {
                 if budget == Some(0) {
-                    return Ok(json!({ "finished": finished, "stopped": true }));
+                    return Ok(json!({ "finished": finished, "stopped": true, "batches": batches, "slowest_batch_ms": slowest.as_secs_f64() * 1000.0 }));
                 }
                 let (s, ctx) = (slug.clone(), ctx.clone());
+                let started = std::time::Instant::now();
                 let moved = repo
                     .with_client(move |c| {
                         let mut tx = c.transaction()?;
@@ -458,6 +461,8 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
                 if moved == 0 {
                     break;
                 }
+                slowest = slowest.max(started.elapsed());
+                batches += 1;
                 done += moved;
                 tick(done, total)?;
                 if let Some(b) = budget.as_mut() {
@@ -468,9 +473,10 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
         // Destroy in batches. Each batch is its own transaction and marks its ids done in it.
         loop {
             if budget == Some(0) {
-                return Ok(json!({ "finished": finished, "stopped": true }));
+                return Ok(json!({ "finished": finished, "stopped": true, "batches": batches, "slowest_batch_ms": slowest.as_secs_f64() * 1000.0 }));
             }
             let s = slug.clone();
+            let started = std::time::Instant::now();
             let more = repo
                 .with_client(move |c| {
                     let ids: Vec<String> = c.query("SELECT record_id FROM purge_pending WHERE run_id = $1 AND NOT done ORDER BY record_id LIMIT $2", &[&run_id, &BATCH])?.iter().map(|r| r.get(0)).collect();
@@ -497,6 +503,8 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
             if !more {
                 break;
             }
+            slowest = slowest.max(started.elapsed());
+            batches += 1;
             done += BATCH;
             tick(done.min(total), total)?;
             if let Some(b) = budget.as_mut() {
@@ -522,7 +530,7 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
         .map_err(|e| e.to_string())?;
         finished.push(json!({ "app_slug": slug, "counts": counts }));
     }
-    Ok(json!({ "finished": finished, "stopped": false }))
+    Ok(json!({ "finished": finished, "stopped": false, "batches": batches, "slowest_batch_ms": slowest.as_secs_f64() * 1000.0 }))
 }
 
 /// The nightly job.

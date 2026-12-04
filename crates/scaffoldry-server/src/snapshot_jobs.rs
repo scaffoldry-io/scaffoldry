@@ -187,7 +187,7 @@ pub fn snapshot_restore(ctx: &JobCtx, payload: Value) -> Result<Value, JobError>
                 }
             }
             batch.push(DatasetRecord {
-                id: ids.get(old).cloned().unwrap_or_else(|| scaffoldry_data::records::new_record_id()),
+                id: ids.get(old).cloned().unwrap_or_else(scaffoldry_data::records::new_record_id),
                 app_slug: slug.clone(),
                 data,
                 ceds_mapping: v["ceds_mapping"].clone(),
