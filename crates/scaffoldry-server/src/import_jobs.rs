@@ -907,7 +907,7 @@ pub fn import_validate(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> 
 /// A new record as an import makes it.
 fn new_record(app_slug: &str, caller: &str, data: Value) -> DatasetRecord {
     DatasetRecord {
-        id: format!("rec_{}", &Uuid::new_v4().to_string().replace('-', "")[..16]),
+        id: scaffoldry_data::records::new_record_id(),
         app_slug: app_slug.to_string(),
         data,
         ceds_mapping: json!({}),
