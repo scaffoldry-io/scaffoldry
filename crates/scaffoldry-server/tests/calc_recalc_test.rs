@@ -347,6 +347,53 @@ async fn a_killed_recalculation_resumes_from_its_checkpoint() {
     assert_eq!(after, first, "the first half was not computed again");
 }
 
+// 4b. Bulk writes phase 4: a walk in two id ranges that died resumes each range from its own place. Rows a range had passed are not computed again.
+#[tokio::test]
+async fn a_killed_walk_in_two_ranges_resumes_each_range_where_it_stopped() {
+    let _db = common::TestDb::new();
+    let w = world().await;
+    approve_triple(&w, SMALL).await;
+    let repo = repo();
+    let id = job_of(&w.slug, "recalc_field");
+    let cfg = JobConfig { lock_secs: 1, recovery_secs: 1, ..fast() };
+    {
+        let (repo, cfg) = (repo.clone(), cfg.clone());
+        let claimed = std::thread::spawn(move || {
+            let mut ghost = repo.dedicated_client().unwrap();
+            claim_next(&mut ghost, "ghost", JOB_KINDS, &cfg).unwrap().is_some()
+        })
+        .join()
+        .unwrap();
+        assert!(claimed, "the ghost claimed the job");
+    }
+    // Range one is ids up to the half, range two the rest. Each had done a quarter of its rows.
+    let rec = |n: i64| format!("rec-{}-{:08}", w.slug, n);
+    let (half, quarter, three_quarters) = (rec(SMALL / 2), rec(SMALL / 4), rec(SMALL * 3 / 4));
+    let (slug, q, h, t) = (w.slug.clone(), quarter.clone(), half.clone(), three_quarters.clone());
+    db(move |c| {
+        c.execute(
+            "UPDATE dataset_records SET data = jsonb_set(data, '{doubled}', to_jsonb((data->>'score')::int * 3)) WHERE app_slug = $1 AND (id <= $2 OR (id > $3 AND id <= $4))",
+            &[&slug, &q, &h, &t],
+        )
+        .unwrap();
+        let cp = json!({ "ranges": [{ "after": q, "to": h }, { "after": t, "to": null }], "done": SMALL / 2 });
+        c.execute("UPDATE jobs SET checkpoint = $2, locked_until = NOW() - interval '1 second' WHERE id = $1", &[&id, &cp]).unwrap();
+    });
+    let xmin = |n: i64| {
+        let (slug, rid) = (w.slug.clone(), rec(n));
+        db(move |c| c.query_one("SELECT xmin::text FROM dataset_records WHERE app_slug = $1 AND id = $2", &[&slug, &rid]).unwrap().get::<_, String>(0))
+    };
+    let (first_before, passed_before) = (xmin(1), xmin(SMALL / 2 + 1));
+
+    let runner = JobRunner::start(&repo, JOB_KINDS, cfg).unwrap();
+    let job = wait_for_job(&repo, id);
+    runner.stop();
+    assert_eq!(job.state, "done", "{:?}", job.error);
+    assert_eq!(wrong_rows(&w.slug, 3), 0, "no record is skipped");
+    assert_eq!(xmin(1), first_before, "the part of range one that was done was not computed again");
+    assert_eq!(xmin(SMALL / 2 + 1), passed_before, "the part of range two that was done was not computed again");
+}
+
 // 5. A preview of text to number counts what would blank, with 50 examples. The proposal is flagged. Approval blanks it, with history.
 #[tokio::test]
 async fn a_conversion_previews_flags_converts_with_history_and_can_be_undone() {
