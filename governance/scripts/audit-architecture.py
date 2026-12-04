@@ -118,7 +118,6 @@ DATA_DOOR_ALLOWED = {
     _S + "repository_snapshots.rs": ("Snapshots copy and restore whole tables of records.", "Move the copy and restore statements into the data crate."),
     _S + "repository_comments.rs": ("One read of a record's version before a comment is stored.", "Replace with records::live_version."),
     _S + "calc_jobs.rs": ("The recalculation job pages through a table's rows and writes computed values.", "Move the paging reads into records.rs as a keyed page function."),
-    _S + "index_jobs.rs": ("One count of a table's live rows for the index build progress.", "Replace with a records::count_live function."),
     _S + "content_scan.rs": ("The scanner pages through a table's rows for the sensitive content scan.", "Move onto the same keyed page function as calc_jobs."),
     _S + "export_jobs.rs": ("The export job pages through a table's rows.", "Move onto the same keyed page function as calc_jobs."),
     _S + "import_jobs.rs": ("The import job reads and writes batches of rows.", "Move the batch statements into records.rs."),

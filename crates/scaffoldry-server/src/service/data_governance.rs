@@ -221,19 +221,25 @@ pub fn fields(caller: &AuthUser, q: &std::collections::HashMap<String, String>, 
     Ok(json!({ "fields": page, "total": total, "next_cursor": next }))
 }
 
-/// For each touched table, the names of its effective sensitive fields under the labels as they will be. The records' stored flags are set
-/// again from these.
-pub(crate) fn flag_tables(state: &SharedState, manifests: &[AppManifest], touched: &BTreeSet<(String, String)>, after: &LabelSet) -> Vec<FlagTable> {
-    let categories = state.sensitivity_categories();
-    let keep: Vec<String> = categories.iter().filter(|c| c.protected).map(|c| c.id.clone()).collect();
+/// The touched tables that exist. A change to a label, a floor or a tag makes the stored flags of each of them stale, and the job
+/// `recompute_flags` sets them again.
+pub(crate) fn flag_tables(manifests: &[AppManifest], touched: &BTreeSet<(String, String)>) -> Vec<FlagTable> {
     touched
         .iter()
-        .filter_map(|(app, table)| {
-            let t = manifests.iter().find(|m| &m.slug == app)?.tables.iter().find(|t| &t.id == table)?;
-            let names = t.fields.iter().filter(|f| effective_sensitivity(f, label_for(after, app, table, &f.name), &categories).protected).map(|f| f.name.clone()).collect();
-            Some(FlagTable { app_slug: app.clone(), table_id: table.clone(), names, keep: keep.clone() })
-        })
+        .filter(|(app, table)| manifests.iter().find(|m| &m.slug == app).is_some_and(|m| m.tables.iter().any(|t| &t.id == table)))
+        .map(|(app, table)| FlagTable { app_slug: app.clone(), table_id: table.clone() })
         .collect()
+}
+
+/// What the job sets one table's stored flags from, read when it runs: the names of the table's effective sensitive fields under the
+/// labels as they are then, and the categories settings mark protected (a row that carries one as a tag, or whose dataset's floor
+/// holds one, is flagged). `None` when the app or table is gone.
+pub(crate) fn flag_rule(state: &SharedState, manifests: &[AppManifest], app: &str, table: &str, labels: &LabelSet) -> Option<(Vec<String>, Vec<String>)> {
+    let categories = state.sensitivity_categories();
+    let t = manifests.iter().find(|m| m.slug == app)?.tables.iter().find(|t| t.id == table)?;
+    let names = t.fields.iter().filter(|f| effective_sensitivity(f, label_for(labels, app, table, &f.name), &categories).protected).map(|f| f.name.clone()).collect();
+    let keep = categories.iter().filter(|c| c.protected).map(|c| c.id.clone()).collect();
+    Some((names, keep))
 }
 
 /// `PUT /admin/labels`: sets or removes labels in a batch. Every field must exist in its manifest, or the whole request is refused. The
@@ -267,23 +273,8 @@ pub fn put_labels(caller: &AuthUser, body: &Value, state: &SharedState) -> Resul
         changes.push(LabelChange { app_slug: app, table_id: table, field, sensitive });
     }
 
-    // The labels as they will be, so each touched table's effective sensitive fields can be worked out before anything is written.
-    let mut after = state.labels.read().unwrap_or_else(|p| p.into_inner()).clone();
-    for ch in &changes {
-        let key = (ch.app_slug.clone(), ch.table_id.clone(), ch.field.clone());
-        match ch.sensitive {
-            Some(v) => {
-                // Setting the flag leaves the categories a label already carries.
-                let categories = after.get(&key).map(|l| l.categories.clone()).unwrap_or_default();
-                after.insert(key, DataLabel { ferpa_sensitive: v, note: reason.clone(), set_by: caller.eppn.clone(), categories });
-            }
-            None => {
-                after.remove(&key);
-            }
-        }
-    }
     let touched: BTreeSet<(String, String)> = changes.iter().map(|c| (c.app_slug.clone(), c.table_id.clone())).collect();
-    let flags = flag_tables(state, &manifests, &touched, &after);
+    let flags = flag_tables(&manifests, &touched);
 
     let summary: Vec<Value> = changes.iter().map(|c| json!({ "app": c.app_slug, "table": c.table_id, "field": c.field, "ferpa_sensitive": c.sensitive })).collect();
     let ledger = AppendDecisionParams {

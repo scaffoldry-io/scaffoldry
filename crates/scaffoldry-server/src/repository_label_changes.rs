@@ -3,7 +3,7 @@
 //! The proposals, and every statement on the rows they name, are in `scaffoldry_data::changes`. This file runs them in a
 //! transaction with the history rows, the stored flags and the ledger entry, so a decision either does all of it or none.
 
-use crate::repository::{append_ledger_in_tx, reflag_table, write_history, AppendDecisionParams, PostgresRepository, RepositoryError, Touched, WriteCtx};
+use crate::repository::{append_ledger_in_tx, write_history, AppendDecisionParams, PostgresRepository, RepositoryError, Touched, WriteCtx};
 use scaffoldry_data::changes::{self, Approval, Change, NewChange};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -12,9 +12,9 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub enum Plan {
     /// Sets the dataset's floor.
-    Floor { dataset_id: String, app_slug: String, table_id: String, floor: Vec<String>, names: Vec<String>, keep: Vec<String> },
+    Floor { dataset_id: String, app_slug: String, table_id: String, floor: Vec<String> },
     /// Adds and removes tags on named rows.
-    Tags { app_slug: String, table_id: String, ids: Vec<String>, add: Vec<String>, remove: Vec<String>, names: Vec<String>, keep: Vec<String> },
+    Tags { app_slug: String, table_id: String, ids: Vec<String>, add: Vec<String>, remove: Vec<String> },
 }
 
 /// A proposal to store, with what it needs to be stored.
@@ -339,11 +339,11 @@ impl PostgresRepository {
                 tagged: Vec::new(),
             };
             match &req.plan {
-                Plan::Floor { dataset_id, app_slug, table_id, floor, names, keep } => {
+                Plan::Floor { dataset_id, app_slug, table_id, floor } => {
                     done.floor_was = scaffoldry_data::labels::set_floor(&mut tx, dataset_id, floor)?;
-                    reflag_table(&mut tx, app_slug, table_id, names, keep)?;
+                    crate::repository_flags::mark_stale(&mut tx, app_slug, table_id)?;
                 }
-                Plan::Tags { app_slug, table_id, ids, add, remove, names, keep } => {
+                Plan::Tags { app_slug, table_id, ids, add, remove } => {
                     let tagged = changes::set_tags(&mut tx, app_slug, table_id, ids, add, remove)?;
                     let mut ctx = WriteCtx::new(req.by.clone(), crate::repository::ActorKind::User);
                     ctx.token_label = Some(format!("label change {}", req.id));
@@ -352,7 +352,7 @@ impl PostgresRepository {
                         diff.insert("_tags".to_string(), json!({ "old": t.before, "new": t.after }));
                         write_history(&mut tx, Touched { app_slug, table_id, record_id: &t.id, version: t.version, action: "update" }, &diff, &ctx)?;
                     }
-                    reflag_table(&mut tx, app_slug, table_id, names, keep)?;
+                    crate::repository_flags::mark_stale(&mut tx, app_slug, table_id)?;
                     done.tagged = tagged.into_iter().map(|t| t.id).collect();
                 }
             }

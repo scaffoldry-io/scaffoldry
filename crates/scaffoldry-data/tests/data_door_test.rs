@@ -15,13 +15,13 @@ fn shapes(tx: &mut Transaction<'_>) {
     tx.batch_execute(
         "CREATE TEMP TABLE dataset_records (id text PRIMARY KEY, app_slug text NOT NULL, data jsonb NOT NULL, ceds_mapping jsonb NOT NULL, \
            is_ferpa_sensitive boolean NOT NULL, created_by text, table_id text NOT NULL, version int NOT NULL DEFAULT 1, \
-           created_at timestamptz NOT NULL DEFAULT NOW(), deleted_at timestamptz, deleted_by text, delete_batch uuid) ON COMMIT DROP;
+           created_at timestamptz NOT NULL DEFAULT NOW(), deleted_at timestamptz, deleted_by text, delete_batch uuid, tags text[] NOT NULL DEFAULT '{}') ON COMMIT DROP;
          CREATE TEMP TABLE record_index (app_slug text NOT NULL, table_id text NOT NULL, field text NOT NULL, record_id text NOT NULL, \
            num float8, txt text, ts timestamptz, ord int2 NOT NULL, PRIMARY KEY (record_id, field, ord)) ON COMMIT DROP;
          CREATE TEMP TABLE data_labels (app_slug text NOT NULL, table_id text NOT NULL, field text NOT NULL, ferpa_sensitive boolean NOT NULL, \
            note text NOT NULL, set_by text NOT NULL, categories text[] NOT NULL DEFAULT '{}', set_at timestamptz NOT NULL DEFAULT NOW(), \
            PRIMARY KEY (app_slug, table_id, field)) ON COMMIT DROP;
-         CREATE TEMP TABLE datasets (id text PRIMARY KEY, app_slug text NOT NULL, table_id text NOT NULL, key_spec jsonb, unit_spec jsonb, audience_spec jsonb, UNIQUE (app_slug, table_id)) ON COMMIT DROP;
+         CREATE TEMP TABLE datasets (id text PRIMARY KEY, app_slug text NOT NULL, table_id text NOT NULL, key_spec jsonb, unit_spec jsonb, audience_spec jsonb, label_floor text[] NOT NULL DEFAULT '{}', UNIQUE (app_slug, table_id)) ON COMMIT DROP;
          CREATE TEMP TABLE record_audience (app_slug text NOT NULL, table_id text NOT NULL, record_id text NOT NULL, field text NOT NULL, kind text NOT NULL, principal text NOT NULL, \
            accepted boolean NOT NULL DEFAULT TRUE, accepted_by text, accepted_at timestamptz, PRIMARY KEY (record_id, field, principal)) ON COMMIT DROP;
          CREATE TEMP TABLE record_keys (app_slug text NOT NULL, table_id text NOT NULL, key_text text NOT NULL, record_id text NOT NULL, \
@@ -451,4 +451,106 @@ fn a_batch_inserts_rows_with_their_index_rows_keys_and_audience() {
         tx.query_one("SELECT count(*) FROM record_audience", &[]).unwrap().get(0),
     );
     assert_eq!((i, a), (2, 2));
+}
+
+// Bulk writes phase 3: paging and the stored flag.
+
+fn rows_for_paging(tx: &mut Transaction<'_>, n: i64) {
+    shapes(tx);
+    tx.execute(
+        "INSERT INTO dataset_records (id, app_slug, data, ceds_mapping, is_ferpa_sensitive, table_id, created_at) \
+         SELECT 'r' || lpad(g::text, 4, '0'), 'app', jsonb_build_object('n', g, 'note', CASE WHEN g % 3 = 0 THEN 'x' ELSE '' END), '{}', false, 't1', TIMESTAMPTZ '2026-01-01 00:00:00+00' + (g / 2) * interval '1 second' \
+         FROM generate_series(1, $1::bigint) g",
+        &[&n],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_page_follows_the_cursor_in_creation_order_with_or_without_a_lock() {
+    let mut c = Client::connect(&url(), NoTls).expect("the test server");
+    let mut tx = c.transaction().unwrap();
+    rows_for_paging(&mut tx, 10);
+    tx.execute("UPDATE dataset_records SET deleted_at = NOW() WHERE id = 'r0004'", &[]).unwrap();
+    for locked in [false, true] {
+        let page = |tx: &mut Transaction<'_>, after: Option<(&str, &str)>, n: i64| {
+            if locked { records::page_after_locked(tx, "app", "t1", after, n) } else { records::page_after(tx, "app", "t1", after, n) }.unwrap()
+        };
+        let first = page(&mut tx, None, 4);
+        assert_eq!(first.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r0001", "r0002", "r0003", "r0005"], "a trashed row is not paged");
+        let last = first.last().unwrap();
+        let next = page(&mut tx, Some((last.created_at.as_str(), last.id.as_str())), 4);
+        assert_eq!(next.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r0006", "r0007", "r0008", "r0009"]);
+        let last = next.last().unwrap();
+        let end = page(&mut tx, Some((last.created_at.as_str(), last.id.as_str())), 4);
+        assert_eq!(end.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r0010"]);
+    }
+    assert_eq!(records::count_live(&mut tx, "app", "t1").unwrap(), 9);
+}
+
+fn flags(tx: &mut Transaction<'_>) -> Vec<(String, bool)> {
+    tx.query("SELECT id, is_ferpa_sensitive FROM dataset_records ORDER BY id", &[]).unwrap().iter().map(|r| (r.get(0), r.get(1))).collect()
+}
+
+#[test]
+fn a_flag_page_sets_each_row_from_its_values_its_tags_and_the_floor_and_can_lower_a_flag() {
+    let mut c = Client::connect(&url(), NoTls).expect("the test server");
+    let mut tx = c.transaction().unwrap();
+    rows_for_paging(&mut tx, 9);
+    let (note, none): (Vec<String>, Vec<String>) = (vec!["note".to_string()], Vec::new());
+    // A row that holds a value in a sensitive field is raised. Rows 3, 6 and 9 hold one.
+    let mut cursor: Option<(String, String)> = None;
+    let (mut read, mut changed) = (0, 0);
+    loop {
+        let p = records::reflag_page(&mut tx, "app", "t1", &note, &none, cursor.as_ref().map(|(a, b)| (a.as_str(), b.as_str())), 4).unwrap();
+        (read, changed) = (read + p.read, changed + p.changed);
+        if p.read < 4 {
+            break;
+        }
+        cursor = p.last;
+    }
+    assert_eq!((read, changed), (9, 3), "every row is read once and three flags are raised");
+    let raised: Vec<String> = flags(&mut tx).into_iter().filter(|(_, f)| *f).map(|(id, _)| id).collect();
+    assert_eq!(raised, ["r0003", "r0006", "r0009"]);
+    // A second pass changes nothing.
+    assert_eq!(records::reflag_page(&mut tx, "app", "t1", &note, &none, None, 100).unwrap().changed, 0);
+
+    // A tag in a protected category raises its row, and a floor raises every row.
+    tx.execute("UPDATE dataset_records SET tags = ARRAY['phi'] WHERE id = 'r0001'", &[]).unwrap();
+    let keep = vec!["phi".to_string()];
+    assert_eq!(records::reflag_page(&mut tx, "app", "t1", &note, &keep, None, 100).unwrap().changed, 1);
+    tx.execute("INSERT INTO datasets (id, app_slug, table_id, label_floor) VALUES ('d1', 'app', 't1', ARRAY['phi'])", &[]).unwrap();
+    assert_eq!(records::reflag_page(&mut tx, "app", "t1", &note, &keep, None, 100).unwrap().changed, 5, "the other five rows");
+    assert!(flags(&mut tx).iter().all(|(_, f)| *f));
+
+    // The label comes off. Every flag is set again, and a flag no rule holds is lowered.
+    tx.execute("UPDATE datasets SET label_floor = '{}'", &[]).unwrap();
+    tx.execute("UPDATE dataset_records SET tags = '{}'", &[]).unwrap();
+    assert_eq!(records::reflag_page(&mut tx, "app", "t1", &none, &keep, None, 100).unwrap().changed, 9);
+    assert!(flags(&mut tx).iter().all(|(_, f)| !*f));
+    // Another table of the same app is left alone.
+    tx.execute("INSERT INTO dataset_records (id, app_slug, data, ceds_mapping, is_ferpa_sensitive, table_id) VALUES ('other', 'app', '{}', '{}', true, 't2')", &[]).unwrap();
+    assert_eq!(records::reflag_page(&mut tx, "app", "t1", &none, &none, None, 100).unwrap().changed, 0);
+    assert!(flags(&mut tx).iter().any(|(id, f)| id == "other" && *f));
+}
+
+#[test]
+fn trashed_rows_are_set_too_a_few_at_a_time_and_each_is_visited_once() {
+    let mut c = Client::connect(&url(), NoTls).expect("the test server");
+    let mut tx = c.transaction().unwrap();
+    rows_for_paging(&mut tx, 9);
+    tx.execute("UPDATE dataset_records SET deleted_at = NOW()", &[]).unwrap();
+    let note = vec!["note".to_string()];
+    let none: Vec<String> = Vec::new();
+    let mut done = Vec::new();
+    loop {
+        let n = records::reflag_trashed(&mut tx, "app", "t1", &note, &none, 2).unwrap();
+        if n == 0 {
+            break;
+        }
+        done.push(n);
+    }
+    assert_eq!(done, [2, 1], "the three rows that hold a value are raised, two and then one");
+    assert_eq!(flags(&mut tx).iter().filter(|(_, f)| *f).count(), 3);
+    assert_eq!(records::reflag_page(&mut tx, "app", "t1", &note, &none, None, 100).unwrap().read, 0, "the live page reads no trashed row");
 }

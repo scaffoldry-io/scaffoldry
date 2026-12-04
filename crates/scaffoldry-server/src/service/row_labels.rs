@@ -343,17 +343,11 @@ pub fn set_floor(caller: &AuthUser, id: &str, body: &Value, state: &SharedState)
     if was.iter().any(|c| !floor.contains(c)) {
         return Err(ServiceError::Conflict(format!("Lowering a floor widens who reads every row of the dataset. It is a label change that two approvers decide: POST /data/datasets/{}/label-changes with kind `floor`. This route raises a floor", row.id)));
     }
-    let manifests = state.engine.read().map_err(|e| ServiceError::Internal(e.to_string()))?.list_manifests();
-    let touched: BTreeSet<(String, String)> = std::iter::once((row.app_slug.clone(), row.table_id.clone())).collect();
-    let labels = state.labels.read().map_err(|e| ServiceError::Internal(e.to_string()))?.clone();
-    let flag = crate::service::data_governance::flag_tables(state, &manifests, &touched, &labels).into_iter().next();
-    let keep: Vec<String> = categories.iter().filter(|c| c.protected).map(|c| c.id.clone()).collect();
-    let names = flag.map(|f| f.names).unwrap_or_default();
     let (principal, why, app, dataset) = (caller.eppn.clone(), reason.to_string(), row.app_slug.clone(), row.id.clone());
     let new = floor.clone();
     let now = state
         .repository
-        .set_label_floor(&row.id, floor, names, keep, move |was: &[String]| crate::repository::AppendDecisionParams {
+        .set_label_floor(&row.id, floor, move |was: &[String]| crate::repository::AppendDecisionParams {
             principal,
             organization_code: "DIV-ADMIN-CONSOLE".to_string(),
             app_slug: Some(app),

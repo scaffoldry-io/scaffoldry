@@ -130,6 +130,7 @@ const SCHEMA_0123: &str = include_str!("../../scaffoldry-core/migrations/0123_la
 const SCHEMA_0124: &str = include_str!("../../scaffoldry-core/migrations/0124_row_shares.sql");
 const SCHEMA_0125: &str = include_str!("../../scaffoldry-core/migrations/0125_record_audience.sql");
 const SCHEMA_0126: &str = include_str!("../../scaffoldry-core/migrations/0126_system_users.sql");
+const SCHEMA_0127: &str = include_str!("../../scaffoldry-core/migrations/0127_flag_status.sql");
 const SCHEMA_0098: &str = include_str!("../../scaffoldry-core/migrations/0098_flow_runs.sql");
 const SCHEMA_0069: &str = include_str!("../../scaffoldry-core/migrations/0069_grant_review.sql");
 const SCHEMA_0062: &str = include_str!("../../scaffoldry-core/migrations/0062_proposal_digest.sql");
@@ -228,9 +229,6 @@ impl ActorKind {
         }
     }
 }
-
-/// Records read, records raised, and the last `(created_at, id)` of a flag catch-up batch.
-pub type FlagBatch = (usize, u64, Option<(String, String)>);
 
 static PAGE_STATEMENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -1424,6 +1422,7 @@ impl PostgresRepository {
                             ("0124_row_shares.sql", SCHEMA_0124),
                             ("0125_record_audience.sql", SCHEMA_0125),
                             ("0126_system_users.sql", SCHEMA_0126),
+                            ("0127_flag_status.sql", SCHEMA_0127),
                             ("0098_flow_runs.sql", SCHEMA_0098),
                         ];
 
@@ -2490,50 +2489,6 @@ impl PostgresRepository {
             let outcome = delete_record_in_tx(&mut tx, &slug, &id, Some(expected_version), &ctx)?;
             tx.commit()?;
             Ok(outcome)
-        })
-    }
-
-    /// One batch of a flag catch-up: raises the stored flag of each record after `after` that holds one
-    /// of `fields`. Returns the records read, the records raised, and the last `(created_at, id)`.
-    /// A flag is only raised here. This is a derived value, so it writes no history row.
-    pub fn raise_flags_batch(
-        &self,
-        app_slug: &str,
-        table_id: &str,
-        fields: &[String],
-        after: Option<&(String, String)>,
-        limit: i64,
-    ) -> Result<FlagBatch, RepositoryError> {
-        let (slug, table, names, from) = (
-            app_slug.to_string(),
-            table_id.to_string(),
-            fields.to_vec(),
-            after.cloned(),
-        );
-        self.with_client(move |client| {
-            let mut tx = client.transaction()?;
-            let rows = match &from {
-                None => tx.query(
-                    "SELECT id, created_at::text FROM dataset_records WHERE app_slug = $1 AND table_id = $2 \
-                     ORDER BY created_at, id LIMIT $3",
-                    &[&slug, &table, &limit],
-                )?,
-                Some((at, id)) => tx.query(
-                    "SELECT id, created_at::text FROM dataset_records WHERE app_slug = $1 AND table_id = $2 \
-                     AND (created_at, id) > ($3::text::timestamptz, $4::text) ORDER BY created_at, id LIMIT $5",
-                    &[&slug, &table, at, id, &limit],
-                )?,
-            };
-            let ids: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
-            let changed = tx.execute(
-                "UPDATE dataset_records SET is_ferpa_sensitive = true \
-                 WHERE id = ANY($1) AND NOT is_ferpa_sensitive AND EXISTS ( \
-                     SELECT 1 FROM unnest($2::text[]) AS f(name) \
-                     WHERE data->f.name IS NOT NULL AND data->f.name NOT IN ('null'::jsonb, '\"\"'::jsonb, '[]'::jsonb))",
-                &[&ids, &names],
-            )?;
-            tx.commit()?;
-            Ok((rows.len(), changed, rows.last().map(|r| (r.get::<_, String>(1), r.get::<_, String>(0)))))
         })
     }
 
@@ -3727,22 +3682,6 @@ impl PostgresRepository {
             Ok(())
         })
     }
-}
-
-/// Sets the stored sensitivity flag of every record of one table from the names of its effective sensitive fields: a record is flagged when it
-/// holds a value (not `null`, not empty text, not an empty list) in any of them, when it carries a tag whose category is in `keep`
-/// (the categories settings mark protected), or when the dataset's floor holds one (data layer phase 3). It changes no data and no
-/// version, so it writes no history. Records are written only in this file, so this statement lives here.
-pub(crate) fn reflag_table(tx: &mut postgres::Transaction<'_>, app_slug: &str, table_id: &str, names: &[String], keep: &[String]) -> Result<u64, postgres::Error> {
-    tx.execute(
-        "UPDATE dataset_records SET is_ferpa_sensitive = ( \
-             EXISTS (SELECT 1 FROM unnest($3::text[]) AS f(name) \
-                     WHERE data->f.name IS NOT NULL AND data->f.name NOT IN ('null'::jsonb, '\"\"'::jsonb, '[]'::jsonb)) \
-             OR tags && $4::text[] \
-             OR COALESCE((SELECT d.label_floor && $4::text[] FROM datasets d WHERE d.app_slug = $1 AND d.table_id = $2), false)) \
-         WHERE app_slug = $1 AND table_id = $2",
-        &[&app_slug, &table_id, &names, &keep],
-    )
 }
 
 #[derive(Debug, Clone)]

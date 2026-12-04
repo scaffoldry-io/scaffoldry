@@ -45,6 +45,7 @@ fn files_dir() {
 
 struct World {
     db: common::TestDb,
+    state: std::sync::Arc<scaffoldry_server::state::ServerState>,
     app: Router,
     admin: String,
     compliance: String,
@@ -182,6 +183,7 @@ async fn world() -> World {
     let slug = format!("students-{}", &Uuid::new_v4().to_string()[..8]);
     World {
         db,
+        state,
         app,
         admin: issue_test_token_and_user(ADMIN),
         compliance: issue_test_token_and_user(COMPLIANCE),
@@ -529,6 +531,7 @@ async fn raising_needs_one_steward_and_a_non_steward_is_refused() {
     assert_eq!(b["status"], "Applied");
     assert_eq!(tags_of_row(&w, &chem), vec!["phi".to_string()]);
     assert_eq!(listed(&w, &w.outsider).await, set(&[]));
+    common::settle_flags(&w.state);
     let flagged: bool = w.db.run({
         let chem = chem.clone();
         move |c| c.query_one("SELECT is_ferpa_sensitive FROM dataset_records WHERE id = $1", &[&chem]).unwrap().get(0)

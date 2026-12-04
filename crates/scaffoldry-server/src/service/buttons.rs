@@ -45,7 +45,8 @@ fn refusal(caller: &AuthUser, m: &AppManifest, rule: &AutomationRule, rec: &Data
         app_slug: m.slug.clone(),
         department: m.department.clone(),
         workspace_id: m.workspace_id.clone().unwrap_or_default(),
-        is_ferpa_sensitive: rec.is_ferpa_sensitive,
+        // The stored flag, or a table whose flags have not caught up with its labels: that table is protected until the job is done.
+        is_ferpa_sensitive: rec.is_ferpa_sensitive || state.repository.flags_pending(&m.slug, &crate::repository::table_id_of(&rec.data)),
         categories: Default::default(),
     });
     let decision = crate::service::access::decide(state, caller, "run_automation", &resource);

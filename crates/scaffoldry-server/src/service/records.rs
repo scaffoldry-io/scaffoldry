@@ -1914,6 +1914,13 @@ pub fn redact_records(caller: &AuthUser, app_slug: &str, mut rows: Vec<DatasetRe
         by_table.entry(row.data.get("_table_id").and_then(|v| v.as_str()).unwrap_or("").to_string()).or_default().push(i);
     }
     for (table, indices) in by_table {
+        // A table whose stored flags have not caught up with its labels is protected, whatever its rows say (bulk writes phase 3).
+        // This comes first, so a table that cannot be read any further is still marked.
+        if state.repository.flags_pending(app_slug, &table) {
+            for i in &indices {
+                rows[*i].is_ferpa_sensitive = true;
+            }
+        }
         let Ok((fields, canonical)) = table_fields(app_slug, &table, false, state) else { continue };
         let page = units_of_rows(app_slug, &canonical, &indices.iter().map(|i| &rows[*i]).collect::<Vec<_>>(), state);
         let withheld = withheld_on(caller, app_slug, &canonical, &fields, Some(&page), state);

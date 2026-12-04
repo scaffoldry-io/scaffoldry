@@ -236,3 +236,164 @@ The restart window counts 16,000 row updates for 14,500 rows. The job is fast en
 | purge_expired, first run: ages 100,000 rows into trash, in one transaction | 100000 | 212.4 s | 471 | 0 | n/a | n/a | 0.05 | 13.05 | 7.02 | 8226 |
 | purge_expired, second run: destroys 100,000 trashed rows | 100000 | 10.3 s | 9682 | 73 | 107.4 ms | 215.8 ms | 0.01 | 8.01 | 5.00 | 3944 |
 ```
+
+# Bulk writes at a million rows: phase 3
+
+Date: 2026-12-04. The same machine and the same database settings as phases 1 and 2. The tests are `million_writes_rewrite` and `million_writes_loads`, run twice each in a release build.
+
+What changed:
+
+- The index build and the flag job read each page through the paging index. Before, they ordered by a column that the page also returned as text, so the database read and sorted the whole table for every page. The statement was wrong, not the batch size.
+- A label change no longer sets every flag in its request. It marks the table as behind, queues one `recompute_flags` job, and returns.
+- The tests go through the API only. The million rows come from ten import files. The label change, the settings and the retention policy are routes. No test writes app data with SQL.
+- The 150 s cutoff on the conversion and the recalculation is gone.
+
+Nothing here is a limit. Phase 4 adds limits.
+
+## Before and after
+
+The numbers in brackets are phase 2. Run 1 and run 2 are two runs of the same test.
+
+| Job at 1,000,000 rows | Rows a second | Time for 1,000,000 rows | Slowest batch | Batches of 1 s or more | Scans a row |
+| --- | --- | --- | --- | --- | --- |
+| `build_index`, run 2 | 11,003 (1,396) | 91 s (716 s) | 0.51 s (2.5 s) | 0 | 2.00 (2.01) |
+| `build_index`, run 1 | 11,338 | 88 s | 0.81 s | not counted | 2.00 |
+| `recompute_flags`, run 2 | 5,993 (2,805) | 167 s (357 s) | 4.65 s (1.4 s) | 3 of 500 | 1.99 (2.01) |
+| `recompute_flags`, run 1 | 6,164 | 162 s | 3.64 s | not counted | 1.93 |
+| Label floor route | writes no row | 8.9 ms and 10.5 ms (138 s) | one request | | |
+
+Both jobs meet 3,500 rows a second. `build_index` also keeps every batch under one second. `recompute_flags` does not: three of its 500 batches took one second or more in run 2, and the slowest took 4.65 s. The median batch is 0.2 s. See "Slow batches" below.
+
+Scans a row did not move, because the counter counts scans started. Before, each page was one scan that read the whole table, and it counted once. The cost was in the sort, and the counter does not see it. The test `the_page_statements_of_the_index_build_and_the_flag_job_use_the_paging_index` asks the database for each statement's plan and fails if the statement sorts the table. The old statement, planned by hand, sorts every row of the app and does not use the paging index.
+
+## The label routes
+
+The label routes now return once the label is saved. The floor route took 138 s at a million rows. It takes under 11 ms and writes no row.
+
+A table that is behind counts as protected. Every reader of the stored flag treats every row of the table as flagged until the job has finished. That covers the record list and the single read, and the button decision. A job that fails or is cancelled leaves the table protected.
+
+The test `until_the_job_has_run_every_row_of_the_table_reads_as_protected` shows it through the API. The test `million_writes_loads` shows it at a million rows: the route returned in 8.9 ms, and a read of the last row said it was protected while no stored flag had changed.
+
+## Loading a million rows through the API
+
+| | Seed by SQL (phase 2) | Ten import files (phase 3) |
+| --- | --- | --- |
+| Time to load 1,000,000 rows | 247 s and 251 s | 567 s, 608 s, 626 s and 630 s |
+| One file of 100,000 rows | | 34 s for the first, 71 to 82 s for the tenth |
+
+The import gets slower as the table grows, from about 2,900 rows a second to about 1,300. An imported row has a random id, so each insert touches a random page of the primary key and the index tables. A SQL seed inserts ids in order. This is a defect for a later phase, not for this one.
+
+## Jobs on rows that an import made
+
+The rows now come from an import, and the other jobs ran slower than on the SQL seed. The cause is probably the same. The jobs walk the rows by creation time and id, and an imported row has a random id, so a batch touches heap pages in random order. The log written for each row is about three times as large. This is the likely cause. It was not isolated.
+
+| Job at 1,000,000 rows, run 2 | Rows a second | Time | Slowest batch | Batches of 1 s or more | WAL bytes a row |
+| --- | --- | --- | --- | --- | --- |
+| `convert_field` | 3,175 (4,480) | 315 s (223 s projected) | 14.1 s (0.81 s) | 35 | 24,244 (7,007) |
+| `recalc_field` | 3,346 (4,502) | 299 s (222 s projected) | 7.6 s (1.41 s) | 56 | 20,050 (6,733) |
+| `import_run`, 100,000 rows | 1,188 (3,437) | 84 s (29 s) | 2.8 s (0.81 s) | 30 | 83,108 (17,796) |
+| Retention, ages 100,000 rows into trash | 425 (471) | 235 s (212 s) | not batched | | |
+| Retention, destroys 100,000 rows | 8,354 (9,682) | 12 s (10 s) | 0.32 s (0.22 s) | 0 | |
+
+Convert and recalculate miss 3,500 rows a second on rows that an import made. Import misses its minute for 100,000 rows. Phase 4 meets these with the limits in view.
+
+## Slow batches
+
+Batches of one second or more are not special to the flag job. The conversion had 35, the recalculation 56 and the import 30, and one lone person's update took 10.5 s in run 1. The database counted 1,069 checkpoints started by the size of the log, against 4 started by the clock, since it was last started. The log limit is the default of 1 GB. The flag job writes about 7 GB of log for a million rows, so it crosses that limit about seven times. A checkpoint that writes a gigabyte stalls the commits that wait for it. This fits what was seen. It was not measured batch by batch. A larger log limit in the CI database would probably remove most of the slow batches. That is a change to the database, not to the job, and phase 4 should decide it.
+
+## A person's update while the recalculation ran
+
+| When | Updates | Median | p95 | Slowest |
+| --- | --- | --- | --- | --- |
+| alone, before the job (phase 2) | 200 | 21.7 ms | 28.8 ms | 38.8 ms |
+| while the job ran (phase 2) | 193 | 24.4 ms | 44.3 ms | 401.5 ms |
+| alone, before the job, run 2 | 200 | 26.2 ms | 31.5 ms | 44.4 ms |
+| while the job ran, run 2 | 200 | 26.5 ms | 111.7 ms | 1,070 ms |
+
+The 95th percentile during the job is over the 50 ms limit that phase 4 sets. In run 1 the recalculation was cut off at 150 s, and the p95 was 63.6 ms with a slowest update of 1,162 ms. The job ran for the whole of run 2, so the updates now overlap a job that is five times as long as before. The cause is probably the same stalls as above.
+
+## The cutoff
+
+The cutoff is gone. A conversion took 315 s and a recalculation 299 s, and the test took 1,494 s (24.9 minutes), up from 1,123 s with the cutoff.
+
+CI history on `main` on 2026-12-03 shows each job's test step took 379 s more than the test (rewrite) and 244 s more (loads) in phase 2. With those, the full runs should take about 31 and 30 minutes of the 45. By the stated rule, the build takes about 10 minutes, so the spare is 45 - 10 - 24.9 = 10.1 minutes for `million-writes` and 45 - 10 - 26.3 = 8.7 minutes for `million-writes-loads`. Both are at least 8. The run of 2026-12-02 had a cold cache and its steps took 2,460 s and 2,217 s, 1,055 s and 919 s more than the tests. On that cache the two jobs would take about 42 and 41 minutes. If CI shows more than about 37 minutes for either job, split it. No timeout was changed.
+
+On the first CI run with the cutoff gone (2026-12-04), `million-writes` took 42 min 55 s and `million-writes-loads` 38 min 06 s, both past the 37-minute line. A runner is slower than this machine:
+
+| Step on a CI runner | Time |
+| --- | --- |
+| Build | about 6 minutes |
+| Loading 1,000,000 rows through the import routes | 892 s and 924 s (each file of 100,000 rows takes 68 s at first and 117 s at the end) |
+| `convert_field` | 478 s (2,093 rows/s) |
+| `recalc_field` | 454 s (2,202 rows/s) |
+| `build_index` | 151 s (6,632 rows/s) |
+| `recompute_flags` | 212 s (4,715 rows/s) |
+| `import_run` of 100,000 rows | 105 s |
+| `purge_expired`, first run | 310 s |
+
+So the two tests are now four, and `million-writes` is one job with a leg for each. Each leg seeds its own rows and runs about ten minutes of jobs:
+
+| Leg | Its jobs |
+| --- | --- |
+| `convert` | the conversion and the restart |
+| `recalc` | the recalculation with the person's updates, and the index build |
+| `flags_import` | the flag change and the import |
+| `purge` | trashing by hand and the two retention runs |
+
+Each leg should take 27 to 32 minutes of its 45. No timeout was changed. The seed is the larger part of each leg, so a faster import (phase 4) shortens all four.
+
+`million_rows_test` keeps its SQL seed. Its CI job took 43 min 02 s of 45 on 2026-12-03. Loading its million rows through the API takes about 6 minutes longer, so it would not fit.
+
+## What the tests no longer do
+
+| Direct write in phase 2 | Replaced by |
+| --- | --- |
+| `INSERT` of 1,000,000 rows and their index rows, and `UPDATE index_status` | ten import files, run by the job runner |
+| `INSERT` of the second table | one import file |
+| `DELETE FROM jobs` | the jobs run |
+| `UPDATE dataset_records SET is_ferpa_sensitive = false`, and `recompute_flags` queued by hand | the label floor route, which queues the job |
+| `UPDATE dataset_records SET created_at` and a policy saved with `save_retention_policy` | a retention policy of `max_record_age_days: 0` through the admin routes, scoped to a workspace of its own. An app there holds 100,000 imported rows. |
+| `UPDATE jobs SET locked_until` | a lock of three seconds that runs out |
+
+Two things are not a person's action. The job `purge_expired` is queued the way the scheduler queues it, because the scheduler queues it once a day and no route does. The worker's connection is cut to stand in for a crash. The tests read the database to check results, to find a row's id, and to count statements.
+
+The retention policy has its own workspace because a maximum age of nought days expires every row in its scope. The 200 records that a person trashed in the million-row app are still in trash after both purge runs. The policy did not reach them.
+
+## Defects and findings
+
+1. **Fixed.** The paging statements of the index build and the flag job read and sorted the whole table for every page.
+2. **Remains.** The retention job still ran twice (attempts: 2) in both runs. Its first run is one transaction of 228 s and 235 s, longer than its 60 s lock.
+3. **New.** The import slows as the table grows, and an imported row has a random id. See above.
+4. **New.** A flag job that fails for good, or is cancelled, leaves its table protected until the next label change queues another. Nothing queues one on its own. Safe, and it needs a person to notice.
+5. **Not fixed.** `content_scan.rs` orders its pages by the same shadowed column, so the sensitive content scan still sorts the table for every page.
+6. **Not changed.** The automation check in `service/records.rs` passes `is_ferpa_sensitive: false` to the policy engine. A button press reads the stored flag and the table's state. No guard template covers `run_automation`, so a test through the API cannot show a refusal that turns on the flag.
+
+## The printed tables
+
+### `million_writes_rewrite`, run 2
+
+```
+| Operation | Rows | Total | Rows/s | Batches | Median batch | Slowest batch | Batches of 1 s or more | Transactions/row | Scans/row | Rows written/row | WAL bytes/row |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| convert_preview of t1 (reads every row, writes none) | 1000000 | 7.0 s | 143726 | 64 | 100.6 ms | 403.2 ms | 0 | 0.00 | 0.00 | 0.00 | 1 |
+| convert_field: text to number | 1000000 | 315.0 s | 3175 | 1546 | 100.6 ms | 14120.3 ms | 35 | 0.02 | 2.01 | 2.00 | 24244 |
+| recalc_field: formula rewritten | 1000000 | 298.9 s | 3346 | 995 | 101.0 ms | 7559.0 ms | 56 | 0.02 | 2.02 | 1.00 | 20050 |
+| build_index: one field, every row | 1000000 | 90.9 s | 11003 | 500 | 201.5 ms | 508.4 ms | 0 | 0.01 | 2.00 | 1.00 | 8425 |
+| convert_preview of t2 (reads every row, writes none) | 20000 | 0.4 s | 55885 | 3 | 101.2 ms | 101.2 ms | 0 | 0.01 | 0.00 | 0.00 | 2 |
+| convert_field of the second table, after a restart (the lock ran out first, 3 s at most) | 14500 | 2.0 s | 7102 | 20 | 100.7 ms | 101.0 ms | 0 | 0.02 | 2.01 | 2.00 | 9910 |
+```
+
+The restart test killed the worker with 5,500 of 20,000 rows converted. The lock ran out on its own, and a new runner finished the job on its second attempt. History holds 20,000 entries for 20,000 rows. The whole test took 1,488 s.
+
+### `million_writes_loads`, run 2
+
+```
+| Operation | Rows | Total | Rows/s | Batches | Median batch | Slowest batch | Batches of 1 s or more | Transactions/row | Scans/row | Rows written/row | WAL bytes/row |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| recompute_flags: raise the flag on every row | 1000000 | 166.9 s | 5993 | 500 | 202.8 ms | 4650.9 ms | 3 | 0.02 | 1.99 | 1.00 | 7414 |
+| import_run: 100,000 rows from a file | 100000 | 84.2 s | 1188 | 100 | 707.6 ms | 2825.9 ms | 30 | 0.02 | 11.02 | 7.00 | 83108 |
+| purge_expired, first run: ages 100,000 rows into trash, in one transaction | 100000 | 235.4 s | 425 | 0 | n/a | n/a | 0 | 0.05 | 13.02 | 7.00 | 12219 |
+| purge_expired, second run: destroys 100,000 trashed rows | 100000 | 12.0 s | 8354 | 87 | 106.3 ms | 318.9 ms | 0 | 0.01 | 9.01 | 6.00 | 6156 |
+```
+
+The DELETE route trashed 200 records in 3.1 s (median 14.6 ms, p95 20.2 ms). The whole test took 1,572 s.

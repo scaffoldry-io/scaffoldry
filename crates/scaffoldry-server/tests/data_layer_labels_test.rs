@@ -344,6 +344,7 @@ async fn a_dataset_floor_raises_an_untagged_row() {
     row(&w, "later", Some(w.chemistry), None).await;
     assert_eq!(listed(&w, &w.outsider).await, set(&[]));
     assert_eq!(listed(&w, &w.chem).await, set(&["plain", "later"]));
+    common::settle_flags(&w.state);
     let slug = w.slug.clone();
     let flagged: i64 = w.db.run(move |c| c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND is_ferpa_sensitive", &[&slug]).unwrap().get(0));
     assert_eq!(flagged, 2, "a protected floor flags every row of the table");

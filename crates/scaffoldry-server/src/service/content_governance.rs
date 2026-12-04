@@ -9,7 +9,7 @@ use crate::service::data_governance::flag_tables;
 use crate::service::ServiceError;
 use crate::state::{AuthUser, SharedState};
 use scaffoldry_core::ledger::DecisionType;
-use scaffoldry_engine::{DataLabel, HostRouter};
+use scaffoldry_engine::HostRouter;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
@@ -133,14 +133,7 @@ pub fn decide(caller: &AuthUser, id: &str, body: &Value, state: &SharedState) ->
         if !exists {
             return Err(ServiceError::Conflict("The field is gone, so there is nothing to protect. Dismiss the finding".to_string()));
         }
-        let mut after = state.labels.read().unwrap_or_else(|p| p.into_inner()).clone();
-        let key = (app.clone(), table.clone(), field.clone());
-        let mut entry = after.get(&key).cloned().unwrap_or(DataLabel { ferpa_sensitive: false, note: reason.clone(), set_by: caller.eppn.clone(), categories: Vec::new() });
-        if !entry.categories.contains(&category) {
-            entry.categories.push(category.clone());
-        }
-        after.insert(key, entry);
-        flags = flag_tables(state, &manifests, &BTreeSet::from([(app.clone(), table.clone())]), &after);
+        flags = flag_tables(&manifests, &BTreeSet::from([(app.clone(), table.clone())]));
         label = Some((CategoryLabel { app_slug: app.clone(), table_id: table.clone(), field: field.clone() }, category.clone()));
     }
     // The ledger names the finding, the field and the detector. It holds no value, because the finding holds none.
@@ -222,15 +215,8 @@ pub fn put_store(caller: &AuthUser, body: &Value, state: &SharedState) -> Result
     let reason = reason_of(body)?;
     let (spec, labels) = store_of(body, state)?;
     let manifests = state.engine.read().map_err(|e| ServiceError::Internal(e.to_string()))?.list_manifests();
-    let mut after = state.labels.read().unwrap_or_else(|p| p.into_inner()).clone();
-    for l in &labels {
-        let e = after.entry((l.app_slug.clone(), l.table_id.clone(), l.field.clone())).or_insert(DataLabel { ferpa_sensitive: false, note: reason.clone(), set_by: caller.eppn.clone(), categories: Vec::new() });
-        if !e.categories.contains(&spec.category) {
-            e.categories.push(spec.category.clone());
-        }
-    }
     let touched: BTreeSet<(String, String)> = labels.iter().map(|l| (l.app_slug.clone(), l.table_id.clone())).collect();
-    let flags = flag_tables(state, &manifests, &touched, &after);
+    let flags = flag_tables(&manifests, &touched);
     let n = labels.len();
     let entry = ledger(caller, DecisionType::DataLabelChanged, reason.clone(), json!({ "authorized_store": { "category": spec.category, "scope": spec.scope, "app": spec.app_slug, "table": spec.table_id, "field": spec.field, "workspace": spec.workspace_id }, "labelled": n }));
     state.repository.put_store(spec, labels, flags, &reason, &caller.eppn, entry).map_err(storage)?;

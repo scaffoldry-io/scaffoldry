@@ -3,7 +3,7 @@
 ```
 Title:  A change to every row of a million-row app finishes in minutes, in short transactions, while people keep working.
 Risk:   medium
-Ask:    Approve the targets in "The targets". Phase 1 only measures, so it can start now.
+Ask:    None. The targets were approved on 2026-12-04.
 IfYes:  Every job that changes many rows writes a batch with a few statements, not a few statements per row. A release-build test proves it at a million rows on every change to the write path.
 IfNo:   Reads stay fast at a million rows, but changing a field type, a formula or a label on a big table takes close to an hour.
 Checks: Phase 1 adds `million_writes`, a release-build test that seeds 1,000,000 rows and times each bulk job through its real job path.
@@ -103,17 +103,43 @@ A conversion or a recalculation of a million rows now takes about 3.7 minutes, d
 
 The index build and the flag job were already one read and one write for each batch, so they did not move. Their cost is the size of the table. They run at 1,396 and 2,805 rows a second, which takes 12 and 6 minutes. Both miss the proposed 5 minutes, so phase 3 needs a decision on them before it adds limits. The retention job is not touched, and defect 2 remains.
 
-## Phase 3 — the limits
+## Phase 3 — every bulk job is batched, and the test goes through the API
 
-Once phase 2 has numbers, the limits in "The targets" are added to `million_writes`. A run that passes them is recorded in `docs/measurements/`.
+Direction from Johann on 2026-12-04: the targets are approved, the index build and the flag job are batched before the limits, and the test goes through the API, not direct database writes.
 
-## Phase 4 — changing many rows in one action
+- **The index build and the flag job write a page in a few statements.** A label change on a dataset queues the flag job, which pages through the rows. It no longer rewrites the whole table inside the request.
+- **The test writes only through the API.** It loads its million rows through the import routes, changes labels through the label routes, and ages rows through a retention policy set through the admin routes. It reads the database only to check results. A job the scheduler starts, such as retention, is queued the way the scheduler queues it. Stopping a worker's connection is a fault the test injects, not a data write.
+
+### Phase 3 is done
+
+Measured on 2026-12-04 at 1,000,000 rows in a release build, twice. The tables are in `docs/measurements/bulk-writes.md`.
+
+The index build and the flag job read each page through the paging index and write it in one statement. The slowness was a statement that ordered by a column the page also returned as text, so the database sorted the whole table for every page.
+
+| Job at 1,000,000 rows | Rows a second | Time | Slowest batch |
+| --- | --- | --- | --- |
+| `build_index` | 11,003 (1,396) | 91 s (716 s) | 0.51 s (2.5 s) |
+| `recompute_flags` | 5,993 (2,805) | 167 s (357 s) | 4.65 s (1.4 s) |
+
+Both meet 3,500 rows a second. `build_index` keeps every batch under a second. `recompute_flags` does not: three of 500 batches took a second or more. Other jobs show the same stalls, and the database started 1,069 checkpoints because its log filled. Phase 4 decides whether to raise that limit in the CI database.
+
+A label change marks the table as behind, queues one `recompute_flags` job for it, and returns. The floor route took 138 s and now takes under 11 ms. Every reader of the stored flag treats every row of a table that is behind as protected, and a job that fails or is cancelled leaves the table protected. The test `bulk_writes_phase3_test` shows this through the API.
+
+`million_writes` writes only through the API. The rows come from ten import files, the label change and the retention policy are routes, and the restart test waits for a real lock expiry. It still queues `purge_expired` the way the scheduler does, and still cuts the worker's connection. The 150 s cutoff is gone.
+
+What phase 4 faces, at a million rows that an import made: convert and recalculate run at 3,175 and 3,346 rows a second, import at 1,188 (84 s for 100,000 rows), and a person's update has a p95 of 111.7 ms while the recalculation runs. The retention job still runs twice.
+
+## Phase 4 — the limits
+
+The approved limits in "The targets" are added to `million_writes`. A run that passes them is recorded in `docs/measurements/`.
+
+## Phase 5 — changing many rows in one action
 
 A person can change one field on many rows at once: a fill-down, a paste, or "set this field on every row of this filter". It is a job with progress, built on phase 2. It respects row rules, field rules and category gates, row by row. It can be undone as one batch, using the existing history undo. Up to an agreed size it runs at once. Above that it pages.
 
 ## The targets
 
-These are proposals. They need Johann's approval before phase 3 adds them.
+Johann approved these on 2026-12-04. Phase 4 adds them.
 
 | Operation at 1,000,000 rows | Proposed limit |
 | --- | --- |
@@ -127,7 +153,8 @@ These are proposals. They need Johann's approval before phase 3 adds them.
 | Objection | Answer |
 |---|---|
 | Set-based writes skip the checks the single-row path makes | `save_batch` is in the data door and writes the same history, keys, units, audience and index rows. Phase 2 tests compare a batch write with the same rows written one at a time, field by field. |
-| A long job locks the table | Each batch is one short transaction on the rows it names. Phase 1 measures a person's update during the job, and phase 3 holds it to 50 ms. |
+| A long job locks the table | Each batch is one short transaction on the rows it names. Phase 1 measures a person's update during the job, and phase 4 holds it to 50 ms. |
 | A crash halfway leaves half a change | The job resumes from its last committed batch. Phase 1 stops a job and restarts it, and checks that no row is changed twice. |
+| A test that writes straight to the database proves nothing about the product | From phase 3 the test writes only through the API: imports, label changes, retention policies and record edits. It reads the database only to check results. |
 | Release-build numbers flatter the system | Production runs the release build. The debug build is only for development. |
 | A million rows is not the largest app | A million is the first target. Phase 1 reports rows per second, so a larger table can be estimated before it is measured. |
