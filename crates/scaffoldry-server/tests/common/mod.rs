@@ -313,3 +313,33 @@ impl Drop for TestDb {
         .join();
     }
 }
+
+/// Makes every row a statement writes to `table` slow, and has each statement leave the number of rows it wrote in `page_log`. A bulk
+/// job that sizes its batches by time must write smaller pages when each row takes this long, and the log says how many rows each
+/// page held. `event` is `INSERT` or `UPDATE`.
+pub fn slow_and_logged(c: &mut postgres::Client, table: &str, event: &str, micros_per_row: u32) {
+    c.batch_execute(&format!(
+        "CREATE TABLE IF NOT EXISTS page_log (seq bigserial PRIMARY KEY, target text NOT NULL, n bigint NOT NULL);
+         CREATE OR REPLACE FUNCTION slow_row() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep({micros_per_row} / 1000000.0); RETURN NEW; END $$;
+         CREATE OR REPLACE FUNCTION log_page() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO page_log (target, n) SELECT TG_TABLE_NAME, count(*) FROM pagerows; RETURN NULL; END $$;
+         CREATE TRIGGER slow_rows BEFORE {event} ON {table} FOR EACH ROW EXECUTE FUNCTION slow_row();
+         CREATE TRIGGER log_pages AFTER {event} ON {table} REFERENCING NEW TABLE AS pagerows FOR EACH STATEMENT EXECUTE FUNCTION log_page();"
+    ))
+    .expect("the page log");
+}
+
+/// The rows each statement that wrote any to `table` wrote since `slow_and_logged`, in order.
+pub fn page_sizes(c: &mut postgres::Client, table: &str) -> Vec<i64> {
+    c.query("SELECT n FROM page_log WHERE target = $1 AND n > 0 ORDER BY seq", &[&table]).expect("the page log").iter().map(|r| r.get(0)).collect()
+}
+
+/// Makes the pending list of the search index as long as the table needs, so only the job can empty it, and reports how many rows it holds.
+pub fn long_search_list(c: &mut postgres::Client) {
+    c.batch_execute("CREATE EXTENSION IF NOT EXISTS pgstattuple").expect("pgstattuple");
+    c.batch_execute("ALTER INDEX idx_dataset_records_search SET (gin_pending_list_limit = 1000000)").expect("the pending list limit");
+}
+
+/// The rows whose entries wait in the pending list of the search index.
+pub fn pending_rows(c: &mut postgres::Client) -> i64 {
+    c.query_one("SELECT pending_tuples::bigint FROM pgstatginindex('idx_dataset_records_search')", &[]).expect("the pending list").get(0)
+}

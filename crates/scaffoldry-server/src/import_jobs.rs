@@ -1045,7 +1045,8 @@ pub fn import_run(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
 
     let mut rejected_rows: Vec<(Vec<String>, String)> = Vec::new();
 
-    const BATCH_SIZE: usize = 1000;
+    const BATCH_SIZE: i64 = 1000;
+    let (mut pace, list) = (crate::pace::Pace::new(BATCH_SIZE), crate::pace::SearchList::new(crate::pace::SEARCH_LIST_ROWS));
     // The detectors the organization set. `block` refuses a row. `flag` leaves a finding, with the counts and no value.
     let content_scope = crate::content_scan::Scope { app_slug: app_slug.to_string(), table_id: table.id.clone() };
     let content_guard = crate::content_scan::plan_from_repo(repo, &content_scope).ok();
@@ -1055,7 +1056,8 @@ pub fn import_run(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
             return Err(JobError::Cancelled);
         }
 
-        let batch_end = (processed_rows + BATCH_SIZE).min(total_rows);
+        let batch_end = (processed_rows + pace.rows() as usize).min(total_rows);
+        let started = std::time::Instant::now();
         let batch_slice = rows[processed_rows..batch_end].to_vec();
         let batch_id = Uuid::new_v4();
 
@@ -1333,6 +1335,8 @@ pub fn import_run(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
         if let Err(e) = crate::content_scan::record_aggregate(repo, &content_scope, &crate::content_scan::merge_hits(&batch_hits), &[], "import") {
             ctx.log(&format!("The findings of this batch could not be saved: {e}"))?;
         }
+        pace.took((batch_end - processed_rows) as i64, started.elapsed());
+        list.settle(repo, (batch_created + batch_updated) as i64);
         created_count += batch_created;
         updated_count += batch_updated;
         rejected_rows.extend(batch_rejected);

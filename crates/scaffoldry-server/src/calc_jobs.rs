@@ -1,6 +1,7 @@
 //! The job that recomputes the records that roll up a changed record, when there are too many to do
 //! inline. It works in batches of 200, each in its own transaction, and saves where it stopped.
 
+use crate::pace::{Pace, SearchList, SEARCH_LIST_ROWS};
 use crate::jobs::{JobCtx, JobError};
 use crate::repository::WriteCtx;
 use crate::repository_batch::{update_records_in_tx, Mode, RowEdit};
@@ -188,17 +189,19 @@ fn walk(ctx: &JobCtx, app: &str, table: &str, total: i64, page: i64, parallel: b
     };
     let repo = ctx.repository();
     let stop = std::sync::atomic::AtomicBool::new(false);
+    let list = SearchList::new(SEARCH_LIST_ROWS);
     let mut walked = Walked { done: 0, batches: 0, slowest: std::time::Duration::ZERO, over_second: 0 };
     let mut failure: Option<JobError> = None;
     let (sender, receiver) = std::sync::mpsc::channel::<Result<(usize, Option<String>, i64, std::time::Duration), JobError>>();
     std::thread::scope(|scope| {
         for (n, range) in ranges.iter().enumerate() {
-            let (sender, stop, work) = (sender.clone(), &stop, work.clone());
+            let (sender, stop, work, list) = (sender.clone(), &stop, work.clone(), &list);
             let (app, table, range) = (app.to_string(), table.to_string(), range.clone());
             scope.spawn(move || {
                 let mut after = range.after;
+                let mut pace = Pace::new(page);
                 while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                    let (a, t, from, to, work) = (app.clone(), table.clone(), after.clone(), range.to.clone(), work.clone());
+                    let (a, t, from, to, work, asked) = (app.clone(), table.clone(), after.clone(), range.to.clone(), work.clone(), pace.rows());
                     let started = std::time::Instant::now();
                     let page_done = repo.with_client(move |c| {
                         let mut tx = c.transaction()?;
@@ -206,7 +209,7 @@ fn walk(ctx: &JobCtx, app: &str, table: &str, total: i64, page: i64, parallel: b
                             .query(
                                 "SELECT id, data, version FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL \
                                  AND ($3::text IS NULL OR id > $3) AND ($4::text IS NULL OR id <= $4) ORDER BY id LIMIT $5 FOR UPDATE",
-                                &[&a, &t, &from, &to, &page],
+                                &[&a, &t, &from, &to, &asked],
                             )?
                             .iter()
                             .map(|r| (r.get(0), r.get(1), r.get(2)))
@@ -221,9 +224,12 @@ fn walk(ctx: &JobCtx, app: &str, table: &str, total: i64, page: i64, parallel: b
                                 after = last.clone();
                             }
                             let took = started.elapsed();
-                            if sender.send(Ok((n, last, read, took))).is_err() || read < page {
+                            pace.took(read, took);
+                            if sender.send(Ok((n, last, read, took))).is_err() || read < asked {
                                 break;
                             }
+                            // The search list is emptied here, after the page has committed, and not inside the page.
+                            list.settle(repo, read);
                             // A job gives some of its time back, so a person's write is not queued behind a page of a thousand.
                             std::thread::sleep(took / YIELD_DIVISOR);
                         }

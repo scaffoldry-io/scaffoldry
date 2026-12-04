@@ -8,6 +8,7 @@ pub mod content_review;
 pub mod content_scan;
 pub mod index_jobs;
 pub mod jobs;
+pub mod pace;
 pub mod jwt;
 pub mod repository;
 pub mod repository_clients;

@@ -492,3 +492,44 @@ async fn a_conversion_previews_flags_converts_with_history_and_can_be_undone() {
     assert_eq!(restored, (3_000, 120), "every value is the text it was");
     runner.stop();
 }
+
+// 9. Bulk writes phase 4: a walk sizes its pages by time. Every row it writes takes a millisecond here, so a page of 1,000 is a second
+// and each of the two ranges must write smaller pages, each about a quarter of a second.
+#[tokio::test]
+async fn a_walk_writes_smaller_pages_when_the_rows_are_slow() {
+    let _db = common::TestDb::new();
+    let w = world().await;
+    approve_triple(&w, 9_000).await;
+    db(|c| common::slow_and_logged(c, "dataset_records", "UPDATE", 1_000));
+    let repo = repo();
+    let id = job_of(&w.slug, "recalc_field");
+    let runner = JobRunner::start(&repo, JOB_KINDS, fast()).unwrap();
+    let job = wait_for_job(&repo, id);
+    runner.stop();
+    assert_eq!(job.state, "done", "{:?}", job.error);
+    assert_eq!(wrong_rows(&w.slug, 3), 0);
+    let sizes = db(|c| common::page_sizes(c, "dataset_records"));
+    assert_eq!(sizes.iter().sum::<i64>(), 9_000, "every row was written once: {sizes:?}");
+    assert!(sizes.iter().filter(|n| **n > 500).count() <= 2, "only the first page of each range is as large as it began: {sizes:?}");
+    assert!(sizes.len() >= 12, "so there are many more than nine pages: {sizes:?}");
+}
+
+// 10. Bulk writes phase 4: a walk empties the search index's pending list itself, between its pages. The database is told to let the list
+// grow as long as it likes, so only the job can have emptied it.
+#[tokio::test]
+async fn a_walk_empties_the_search_list_between_its_pages() {
+    let _db = common::TestDb::new();
+    let w = world().await;
+    db(common::long_search_list);
+    approve_triple(&w, 20_000).await;
+    let before = db(common::pending_rows);
+    assert!(before >= 20_000, "the rows wait in the list: {before}");
+    let repo = repo();
+    let id = job_of(&w.slug, "recalc_field");
+    let runner = JobRunner::start(&repo, JOB_KINDS, fast()).unwrap();
+    let job = wait_for_job(&repo, id);
+    runner.stop();
+    assert_eq!(job.state, "done", "{:?}", job.error);
+    let after = db(common::pending_rows);
+    assert!(after < 8_000, "the job wrote 20,000 rows and the list holds {after} entries, so it was emptied on the way (without that it holds {})", before + 20_000);
+}
