@@ -110,6 +110,25 @@ Direction from Johann on 2026-12-04: the targets are approved, the index build a
 - **The index build and the flag job write a page in a few statements.** A label change on a dataset queues the flag job, which pages through the rows. It no longer rewrites the whole table inside the request.
 - **The test writes only through the API.** It loads its million rows through the import routes, changes labels through the label routes, and ages rows through a retention policy set through the admin routes. It reads the database only to check results. A job the scheduler starts, such as retention, is queued the way the scheduler queues it. Stopping a worker's connection is a fault the test injects, not a data write.
 
+### Phase 3 is done
+
+Measured on 2026-12-04 at 1,000,000 rows in a release build, twice. The tables are in `docs/measurements/bulk-writes.md`.
+
+The index build and the flag job read each page through the paging index and write it in one statement. The slowness was a statement that ordered by a column the page also returned as text, so the database sorted the whole table for every page.
+
+| Job at 1,000,000 rows | Rows a second | Time | Slowest batch |
+| --- | --- | --- | --- |
+| `build_index` | 11,003 (1,396) | 91 s (716 s) | 0.51 s (2.5 s) |
+| `recompute_flags` | 5,993 (2,805) | 167 s (357 s) | 4.65 s (1.4 s) |
+
+Both meet 3,500 rows a second. `build_index` keeps every batch under a second. `recompute_flags` does not: three of 500 batches took a second or more. Other jobs show the same stalls, and the database started 1,069 checkpoints because its log filled. Phase 4 decides whether to raise that limit in the CI database.
+
+A label change marks the table as behind, queues one `recompute_flags` job for it, and returns. The floor route took 138 s and now takes under 11 ms. Every reader of the stored flag treats every row of a table that is behind as protected, and a job that fails or is cancelled leaves the table protected. The test `bulk_writes_phase3_test` shows this through the API.
+
+`million_writes` writes only through the API. The rows come from ten import files, the label change and the retention policy are routes, and the restart test waits for a real lock expiry. It still queues `purge_expired` the way the scheduler does, and still cuts the worker's connection. The 150 s cutoff is gone.
+
+What phase 4 faces, at a million rows that an import made: convert and recalculate run at 3,175 and 3,346 rows a second, import at 1,188 (84 s for 100,000 rows), and a person's update has a p95 of 111.7 ms while the recalculation runs. The retention job still runs twice.
+
 ## Phase 4 — the limits
 
 The approved limits in "The targets" are added to `million_writes`. A run that passes them is recorded in `docs/measurements/`.
