@@ -341,7 +341,7 @@ impl PostgresRepository {
             match &req.plan {
                 Plan::Floor { dataset_id, app_slug, table_id, floor } => {
                     done.floor_was = scaffoldry_data::labels::set_floor(&mut tx, dataset_id, floor)?;
-                    crate::repository_flags::mark_stale(&mut tx, app_slug, table_id, &req.by)?;
+                    crate::repository_flags::mark_stale(&mut tx, app_slug, table_id)?;
                 }
                 Plan::Tags { app_slug, table_id, ids, add, remove } => {
                     let tagged = changes::set_tags(&mut tx, app_slug, table_id, ids, add, remove)?;
@@ -352,7 +352,7 @@ impl PostgresRepository {
                         diff.insert("_tags".to_string(), json!({ "old": t.before, "new": t.after }));
                         write_history(&mut tx, Touched { app_slug, table_id, record_id: &t.id, version: t.version, action: "update" }, &diff, &ctx)?;
                     }
-                    crate::repository_flags::mark_stale(&mut tx, app_slug, table_id, &req.by)?;
+                    crate::repository_flags::mark_stale(&mut tx, app_slug, table_id)?;
                     done.tagged = tagged.into_iter().map(|t| t.id).collect();
                 }
             }

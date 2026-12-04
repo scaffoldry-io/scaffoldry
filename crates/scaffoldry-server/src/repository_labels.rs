@@ -51,7 +51,7 @@ impl PostgresRepository {
                 };
             }
             for t in &flags {
-                crate::repository_flags::mark_stale(&mut tx, &t.app_slug, &t.table_id, by)?;
+                crate::repository_flags::mark_stale(&mut tx, &t.app_slug, &t.table_id)?;
             }
             crate::cache::bump(&mut tx, "labels")?;
             let entry = append_ledger_in_tx(&mut tx, ledger)?;

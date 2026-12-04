@@ -14,16 +14,20 @@ use serde_json::json;
 /// The job that sets the flags of one table.
 pub const KIND: &str = "recompute_flags";
 
+/// Who the job is queued by. It is the system's follow-up to a change, and the change's own ledger entry names the person. Queued in
+/// the person's name, it would count against the jobs they may have waiting, and five label changes would stop them starting an export.
+const ACTOR: &str = "flags@scaffoldry.internal";
+
 /// A label change touched this table. Raises the number of changes asked for, and queues the job that catches up, unless one is
 /// already queued. A job that is running does not count: it may have read the labels before this change, so the change needs a job
 /// of its own that starts afterwards. Call it in the transaction of the change, so either both are kept or neither is.
-pub(crate) fn mark_stale(tx: &mut postgres::Transaction<'_>, app_slug: &str, table_id: &str, by: &str) -> Result<(), RepositoryError> {
+pub(crate) fn mark_stale(tx: &mut postgres::Transaction<'_>, app_slug: &str, table_id: &str) -> Result<(), RepositoryError> {
     tx.execute(
         "INSERT INTO flag_status (app_slug, table_id, wanted) VALUES ($1, $2, 1) \
          ON CONFLICT (app_slug, table_id) DO UPDATE SET wanted = flag_status.wanted + 1, updated_at = NOW()",
         &[&app_slug, &table_id],
     )?;
-    crate::jobs::enqueue_once_in_tx(tx, KIND, &json!({ "app_slug": app_slug, "table_id": table_id }), by)?;
+    crate::jobs::enqueue_once_in_tx(tx, KIND, &json!({ "app_slug": app_slug, "table_id": table_id }), ACTOR)?;
     Ok(())
 }
 

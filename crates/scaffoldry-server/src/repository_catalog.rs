@@ -126,21 +126,20 @@ impl PostgresRepository {
     }
 
     /// Replaces a dataset's floor, marks the flag Cedar reads on every row of its table as stale, and appends the ledger entry, in one
-    /// transaction. The job `recompute_flags` sets the flags again, a page at a time, so no row is written here. `by` is who asked, and
-    /// owns the job. `None` when there is no such dataset. Otherwise the floor it now has. The ledger closure is given the floor as it was.
+    /// transaction. The job `recompute_flags` sets the flags again, a page at a time, so no row is written here. The ledger entry names
+    /// who asked. `None` when there is no such dataset. Otherwise the floor it now has. The ledger closure is given the floor as it was.
     pub fn set_label_floor(
         &self,
         id: &str,
         floor: Vec<String>,
-        by: &str,
         ledger: impl FnOnce(&[String]) -> AppendDecisionParams + Send + 'static,
     ) -> Result<Option<Vec<String>>, RepositoryError> {
-        let (id, floor, by) = (id.to_string(), floor, by.to_string());
+        let id = id.to_string();
         self.with_client(move |c| {
             let mut tx = c.transaction()?;
             let Some(was) = scaffoldry_data::labels::set_floor(&mut tx, &id, &floor)? else { return Ok(None) };
             let (app, table): (String, String) = tx.query_one("SELECT app_slug, table_id FROM datasets WHERE id = $1", &[&id]).map(|r| (r.get(0), r.get(1)))?;
-            crate::repository_flags::mark_stale(&mut tx, &app, &table, &by)?;
+            crate::repository_flags::mark_stale(&mut tx, &app, &table)?;
             append_ledger_in_tx(&mut tx, ledger(&was))?;
             let now = scaffoldry_data::labels::floor_of(&mut tx, &app, &table)?;
             tx.commit()?;

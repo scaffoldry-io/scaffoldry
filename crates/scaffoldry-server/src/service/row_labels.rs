@@ -347,7 +347,7 @@ pub fn set_floor(caller: &AuthUser, id: &str, body: &Value, state: &SharedState)
     let new = floor.clone();
     let now = state
         .repository
-        .set_label_floor(&row.id, floor, &caller.eppn, move |was: &[String]| crate::repository::AppendDecisionParams {
+        .set_label_floor(&row.id, floor, move |was: &[String]| crate::repository::AppendDecisionParams {
             principal,
             organization_code: "DIV-ADMIN-CONSOLE".to_string(),
             app_slug: Some(app),

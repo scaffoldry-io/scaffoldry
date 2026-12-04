@@ -135,6 +135,9 @@ async fn a_label_change_writes_no_row_and_queues_one_job_for_the_table() {
     let queued = w.jobs(&["queued"]);
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].1, json!({ "app_slug": w.slug, "table_id": "people" }), "the job names the table and carries no label: it reads them when it runs");
+    // The job is the system's follow-up, not the admin's own: it does not count against the jobs a person may have waiting.
+    let mine: i64 = w.db.run(|c| c.query_one("SELECT count(*) FROM jobs WHERE kind = 'recompute_flags' AND created_by = $1 AND state IN ('queued', 'running')", &[&ADMIN]).unwrap().get(0));
+    assert_eq!(mine, 0, "the flag job is not counted as the admin's");
 
     // A second change while the first waits makes no second job, and raises the number asked for.
     let (s, _) = w.label_note(Some(false)).await;
