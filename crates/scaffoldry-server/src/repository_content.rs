@@ -2,7 +2,7 @@
 //!
 //! A decision, the label it raises, the records' flags, the cache counter and the ledger entry commit together.
 
-use crate::repository::{append_ledger_in_tx, reflag_table, AppendDecisionParams, PostgresRepository, RepositoryError};
+use crate::repository::{append_ledger_in_tx, AppendDecisionParams, PostgresRepository, RepositoryError};
 use crate::repository_labels::FlagTable;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -91,8 +91,8 @@ impl PostgresRepository {
         self.with_client(move |c| Ok(c.query_opt(&format!("SELECT {FINDING_COLUMNS} FROM content_findings WHERE id = $1"), &[&id])?.map(|r| finding_json(&r))))
     }
 
-    /// Decides an open finding. A confirm puts the category on the field's label and sets the stored flags of its table again, in the same
-    /// transaction. A finding decided already is left alone.
+    /// Decides an open finding. A confirm puts the category on the field's label and marks the stored flags of its table as stale, in the same
+    /// transaction, and queues the job that sets them again. A finding decided already is left alone.
     #[allow(clippy::too_many_arguments)]
     pub fn decide_finding(&self, id: Uuid, confirm: bool, by: &str, reason: &str, label: Option<(CategoryLabel, String)>, flags: Vec<FlagTable>, ledger: AppendDecisionParams) -> Result<Decided, RepositoryError> {
         let (by, reason) = (by.to_string(), reason.to_string());
@@ -107,7 +107,7 @@ impl PostgresRepository {
             if let Some((l, category)) = &label {
                 label_with_category(&mut tx, l, category, &reason, &by)?;
                 for t in &flags {
-                    reflag_table(&mut tx, &t.app_slug, &t.table_id, &t.names, &t.keep)?;
+                    crate::repository_flags::mark_stale(&mut tx, &t.app_slug, &t.table_id, &by)?;
                 }
                 crate::cache::bump(&mut tx, "labels")?;
             }
@@ -131,7 +131,7 @@ impl PostgresRepository {
                 label_with_category(&mut tx, l, &store.category, &reason, &by)?;
             }
             for t in &flags {
-                reflag_table(&mut tx, &t.app_slug, &t.table_id, &t.names, &t.keep)?;
+                crate::repository_flags::mark_stale(&mut tx, &t.app_slug, &t.table_id, &by)?;
             }
             crate::cache::bump(&mut tx, "labels")?;
             append_ledger_in_tx(&mut tx, ledger)?;

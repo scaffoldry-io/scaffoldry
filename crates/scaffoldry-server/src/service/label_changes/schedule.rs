@@ -547,7 +547,7 @@ fn apply_one(state: &SharedState, id: Uuid) -> Result<bool, String> {
         scheduled: true,
         schedule: None,
         date: None,
-        plan: plan_of(&ask, state).map_err(|e| format!("{e:?}"))?,
+        plan: plan_of(&ask).map_err(|e| format!("{e:?}"))?,
         ledger: ledger_of(change.id, &ask, JOB_ACTOR, &note),
     };
     Ok(matches!(state.repository.decide_label_change(req).map_err(storage)?, DecideOutcome::Applied { .. }))

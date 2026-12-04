@@ -397,9 +397,14 @@ async fn a_raised_label_protects_a_read_before_the_flag_job_has_run() {
     };
     assert_eq!(stored, 0, "the stored flags have not caught up yet");
 
+    // The label was put in memory above, not through the route, so the route's mark is made here: the table is behind by one change.
+    {
+        let slug = w.slug.clone();
+        db(move |c| c.execute("INSERT INTO flag_status (app_slug, table_id, wanted, done) VALUES ($1, 't1', 1, 0)", &[&slug]).unwrap());
+    }
     let repo = repo();
-    let id = scaffoldry_server::jobs::enqueue(&repo, "recompute_flags", json!({ "app_slug": w.slug, "table_id": "t1", "fields": ["plain_text"] }), "compliance@state.edu", None).unwrap();
-    let runner = JobRunner::start(&repo, JOB_KINDS, fast()).unwrap();
+    let id = scaffoldry_server::jobs::enqueue(&repo, "recompute_flags", json!({ "app_slug": w.slug, "table_id": "t1" }), "compliance@state.edu", None).unwrap();
+    let runner = JobRunner::start(&repo, JOB_KINDS, JobConfig { state: Some(scaffoldry_server::jobs::JobState(w.state.clone())), ..fast() }).unwrap();
     let job = wait_for_job(&repo, id);
     runner.stop();
     assert_eq!(job.state, "done", "{:?}", job.error);

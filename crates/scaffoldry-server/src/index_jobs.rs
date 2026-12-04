@@ -73,9 +73,7 @@ pub fn build_index(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
     }
 
     let (slug, table) = (t.app_slug.clone(), t.table_id.clone());
-    let total: i64 = repo
-        .with_client(move |c| Ok(c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL", &[&slug, &table])?.get(0)))
-        .map_err(retry)?;
+    let total: i64 = repo.with_client(move |c| Ok(scaffoldry_data::records::count_live(c, &slug, &table)?)).map_err(retry)?;
     let (mut after, mut done) = resume_point(ctx);
     loop {
         if ctx.cancelled()? {
@@ -111,31 +109,110 @@ pub fn build_index(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
     ctx.result(json!({ "records": done, "fields": t.fields.len() }))
 }
 
-/// Raises the stored flag of every record that holds one of the named fields. A label only raises,
-/// so nothing is lowered. Reads already apply the label, so this only catches the stored flags up.
+/// Rows set in one transaction by the page of trashed rows. A trashed row is rare, and has no paging index, so it is set by the work
+/// that is left and not by a cursor.
+const TRASH_PAGE: i64 = 1_000;
+
+/// Sets the stored flag of every row of a table again, from what its labels say now. A label change marks the table stale and queues
+/// this job. The payload names the app and the table. It does not carry what the labels said: they may have changed since, so the job
+/// reads them when it starts.
+///
+/// A pass reads the number of changes asked for, sets the rows, and records that it caught up to that number. A change that comes in
+/// during the pass raises the number again, so the pass is made again, until the table has caught up. Until then every reader treats
+/// the table as protected (`flags_pending`). A row is set from its values, its tags and the dataset's floor, so a flag can go down as
+/// well as up. A flag that is too high only protects more until the job reaches it.
+///
+/// A page is one statement (`reflag_page`). The pass sets the rows in trash first, then the live rows, then trash again, so a row that
+/// moves between the two while the pass runs is still seen.
 pub fn recompute_flags(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
-    let t = target(&payload)?;
+    let text = |key: &str| payload.get(key).and_then(Value::as_str).map(str::to_string).ok_or_else(|| JobError::Permanent(format!("the job has no '{key}'")));
+    let (slug, table) = (text("app_slug")?, text("table_id")?);
+    let size = payload.get("batch_size").and_then(Value::as_i64).filter(|n| *n > 0).unwrap_or(BATCH);
+    let state = ctx.state().ok_or_else(|| JobError::Retry("the job needs the server's state to read the labels".to_string()))?;
     let repo = ctx.repository();
     let (mut after, mut done) = resume_point(ctx);
-    let mut raised = 0i64;
+    let (mut passes, mut changed_all) = (0i64, 0i64);
+    let resumed_at = ctx.load_checkpoint().and_then(|cp| cp.get("wanted").and_then(Value::as_i64));
+    loop {
+        let (wanted, finished) = repo.flag_counts(&slug, &table).map_err(retry)?;
+        if wanted <= finished {
+            break;
+        }
+        // A cursor belongs to the pass it was saved in. A pass for a newer number starts at the top.
+        if resumed_at != Some(wanted) {
+            (after, done) = (None, 0);
+        }
+        // The labels as they are now, read after the number above, so a change counted in it is in them.
+        state.refresh().map_err(retry)?;
+        let manifests = state.engine.read().map_err(|e| JobError::Retry(e.to_string()))?.list_manifests();
+        let labels = state.labels.read().map_err(|e| JobError::Retry(e.to_string()))?.clone();
+        let Some((names, keep)) = crate::service::data_governance::flag_rule(state, &manifests, &slug, &table, &labels) else {
+            // The app or table is gone. Nothing is left to set, and nothing is left to protect.
+            repo.flags_settled(&slug, &table, wanted).map_err(retry)?;
+            break;
+        };
+        let total = {
+            let (slug, table) = (slug.clone(), table.clone());
+            repo.with_client(move |c| Ok(scaffoldry_data::records::count_live(c, &slug, &table)?)).map_err(retry)?
+        };
+        changed_all += set_trashed(ctx, &slug, &table, &names, &keep)?;
+        loop {
+            if ctx.cancelled()? {
+                return Err(JobError::Cancelled);
+            }
+            let (s, t, n, k, from) = (slug.clone(), table.clone(), names.clone(), keep.clone(), after.clone());
+            let page = repo
+                .with_client(move |c| {
+                    let mut tx = c.transaction()?;
+                    let p = scaffoldry_data::records::reflag_page(&mut tx, &s, &t, &n, &k, from.as_ref().map(|(a, i)| (a.as_str(), i.as_str())), size)?;
+                    tx.commit()?;
+                    Ok(p)
+                })
+                .map_err(retry)?;
+            done += page.read;
+            changed_all += page.changed;
+            if page.last.is_some() {
+                after = page.last;
+            }
+            if let Some((at, id)) = &after {
+                ctx.checkpoint(json!({ "created_at": at, "id": id, "done": done, "wanted": wanted }))?;
+            }
+            ctx.progress(done, total.max(done))?;
+            if page.read < size {
+                break;
+            }
+        }
+        changed_all += set_trashed(ctx, &slug, &table, &names, &keep)?;
+        passes += 1;
+        // Caught up to the number read at the top. A change that came in meanwhile leaves the table stale, and the loop goes round.
+        repo.flags_settled(&slug, &table, wanted).map_err(retry)?;
+        (after, done) = (None, 0);
+    }
+    ctx.result(json!({ "passes": passes, "records": done, "raised": changed_all }))
+}
+
+/// Sets the flag of the rows in trash that do not hold the right one, a page at a time.
+fn set_trashed(ctx: &JobCtx, slug: &str, table: &str, names: &[String], keep: &[String]) -> Result<i64, JobError> {
+    let mut changed = 0;
     loop {
         if ctx.cancelled()? {
             return Err(JobError::Cancelled);
         }
-        let (read, changed, last) = repo
-            .raise_flags_batch(&t.app_slug, &t.table_id, &t.fields, after.as_ref(), t.batch)
+        let (s, t, n, k) = (slug.to_string(), table.to_string(), names.to_vec(), keep.to_vec());
+        let n = ctx
+            .repository()
+            .with_client(move |c| {
+                let mut tx = c.transaction()?;
+                let n = scaffoldry_data::records::reflag_trashed(&mut tx, &s, &t, &n, &k, TRASH_PAGE)?;
+                tx.commit()?;
+                Ok(n)
+            })
             .map_err(retry)?;
-        done += read as i64;
-        raised += changed as i64;
-        if last.is_some() {
-            after = last;
-        }
-        save(ctx, &after, done, done)?;
-        if (read as i64) < t.batch {
-            break;
+        changed += n;
+        if n == 0 {
+            return Ok(changed);
         }
     }
-    ctx.result(json!({ "records": done, "raised": raised }))
 }
 
 /// Samples a view's walk so a jump to any row starts at the nearest anchor. The payload is an `AnchorSpec`.

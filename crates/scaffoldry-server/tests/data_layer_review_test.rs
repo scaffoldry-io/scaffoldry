@@ -309,6 +309,8 @@ async fn the_review_changes_no_tag_floor_label_grant_or_access() {
     put(&w, 2, "plain", Some(w.physics), &["pii"]);
     put(&w, 3, &format!("ssn {SSN}"), None, &[]);
     set_floor(&w, json!(["hr"])).await;
+    // The floor queued a flag job. It runs first, so the snapshot below holds only what the review itself could change.
+    common::settle_flags(&w.state);
     let before = access_snapshot(&w);
     let flags_before: Vec<(String, bool, Vec<String>)> = {
         let slug = w.slug.clone();

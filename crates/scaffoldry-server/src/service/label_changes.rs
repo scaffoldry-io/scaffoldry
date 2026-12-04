@@ -19,7 +19,7 @@ use crate::repository::AppendDecisionParams;
 use crate::repository_catalog::CatalogRow;
 use crate::repository_label_changes::{DecideOutcome, DecideReq, Done, Holder, OpenProcess, OpenTask, Plan, Proposal};
 use crate::service::admin::require_platform_admin_or_compliance;
-use crate::service::{catalog, data_governance::flag_tables, row_labels, ServiceError};
+use crate::service::{catalog, row_labels, ServiceError};
 use crate::state::{AuthUser, SharedState};
 use scaffoldry_core::approver::{ApproverSpec, Origin};
 use scaffoldry_core::ledger::DecisionType;
@@ -739,16 +739,10 @@ pub fn list(caller: &AuthUser, q: &HashMap<String, String>, state: &SharedState)
 // The decision
 // ---------------------------------------------------------------------------------------------------------------------
 
-fn plan_of(ask: &Ask, state: &SharedState) -> Result<Plan, ServiceError> {
-    let manifests = state.engine.read().map_err(|e| ServiceError::Internal(e.to_string()))?.list_manifests();
-    let touched: BTreeSet<(String, String)> = std::iter::once((ask.app.clone(), ask.table.clone())).collect();
-    let labels = state.labels.read().map_err(|e| ServiceError::Internal(e.to_string()))?.clone();
-    let flag = flag_tables(state, &manifests, &touched, &labels).into_iter().next();
-    let keep: Vec<String> = state.sensitivity_categories().iter().filter(|c| c.protected).map(|c| c.id.clone()).collect();
-    let names = flag.map(|f| f.names).unwrap_or_default();
+fn plan_of(ask: &Ask) -> Result<Plan, ServiceError> {
     Ok(match ask.kind {
-        Kind::Floor => Plan::Floor { dataset_id: ask.dataset_id.clone(), app_slug: ask.app.clone(), table_id: ask.table.clone(), floor: ask.floor_after.clone(), names, keep },
-        Kind::Tags => Plan::Tags { app_slug: ask.app.clone(), table_id: ask.table.clone(), ids: ask.records.clone(), add: ask.add.clone(), remove: ask.remove.clone(), names, keep },
+        Kind::Floor => Plan::Floor { dataset_id: ask.dataset_id.clone(), app_slug: ask.app.clone(), table_id: ask.table.clone(), floor: ask.floor_after.clone() },
+        Kind::Tags => Plan::Tags { app_slug: ask.app.clone(), table_id: ask.table.clone(), ids: ask.records.clone(), add: ask.add.clone(), remove: ask.remove.clone() },
     })
 }
 
@@ -872,7 +866,7 @@ pub fn decide(caller: &AuthUser, id: &str, body: &Value, state: &SharedState) ->
                 scheduled: false,
                 schedule: held,
                 date: effective.map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
-                plan: plan_of(&ask, state)?,
+                plan: plan_of(&ask)?,
                 ledger: ledger_of(change.id, &ask, &caller.eppn, &reason),
             };
             let out = state.repository.decide_label_change(req).map_err(storage)?;
@@ -921,7 +915,7 @@ pub fn apply(caller: &AuthUser, id: &str, state: &SharedState) -> Result<Value, 
         scheduled: false,
         schedule: None,
         date: None,
-        plan: plan_of(&ask, state)?,
+        plan: plan_of(&ask)?,
         ledger: ledger_of(change.id, &ask, &caller.eppn, &note.chars().take(500).collect::<String>()),
     };
     let out = state.repository.decide_label_change(req).map_err(storage)?;

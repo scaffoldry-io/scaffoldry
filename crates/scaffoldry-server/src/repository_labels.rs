@@ -16,14 +16,11 @@ pub struct LabelChange {
     pub sensitive: Option<bool>,
 }
 
-/// The effective sensitive fields of one table after a change, so its records' stored flags can be set again.
+/// A table whose records' stored flags a change makes stale. The change marks it, and the job `recompute_flags` sets the flags again.
 #[derive(Debug, Clone)]
 pub struct FlagTable {
     pub app_slug: String,
     pub table_id: String,
-    pub names: Vec<String>,
-    /// The categories settings mark protected. A record that carries one as a tag, or whose dataset's floor holds one, stays flagged.
-    pub keep: Vec<String>,
 }
 
 impl PostgresRepository {
@@ -40,21 +37,21 @@ impl PostgresRepository {
         })
     }
 
-    /// Writes the label changes, sets again the stored flag of every record of the tables they touch, raises the `labels`
-    /// counter and appends the ledger entry, in one transaction.
+    /// Writes the label changes, marks the tables they touch as needing their stored flags set again (the job `recompute_flags` does
+    /// it, a page at a time), raises the `labels` counter and appends the ledger entry, in one transaction. No row is written here.
     pub fn apply_labels(&self, changes: Vec<LabelChange>, note: &str, by: &str, flags: Vec<FlagTable>, ledger: AppendDecisionParams) -> Result<LedgerEntry, RepositoryError> {
         let (note, by) = (note.to_string(), by.to_string());
         self.with_client(move |c| {
             let mut tx = c.transaction()?;
+            let by = by.as_str();
             for ch in &changes {
                 match ch.sensitive {
-                    Some(v) => scaffoldry_data::labels::set_sensitive(&mut tx, &ch.app_slug, &ch.table_id, &ch.field, v, &note, &by)?,
+                    Some(v) => scaffoldry_data::labels::set_sensitive(&mut tx, &ch.app_slug, &ch.table_id, &ch.field, v, &note, by)?,
                     None => scaffoldry_data::labels::remove(&mut tx, &ch.app_slug, &ch.table_id, &ch.field)?,
                 };
             }
-            // A record is flagged when it holds a value in any field that is now sensitive. The same test the backfill of a category uses.
             for t in &flags {
-                crate::repository::reflag_table(&mut tx, &t.app_slug, &t.table_id, &t.names, &t.keep)?;
+                crate::repository_flags::mark_stale(&mut tx, &t.app_slug, &t.table_id, by)?;
             }
             crate::cache::bump(&mut tx, "labels")?;
             let entry = append_ledger_in_tx(&mut tx, ledger)?;

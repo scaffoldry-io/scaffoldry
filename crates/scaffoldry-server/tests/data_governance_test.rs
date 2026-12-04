@@ -113,6 +113,7 @@ fn collaborator(state: &ServerState, eppn: &str, role: &str) {
 }
 
 struct World {
+    state: Arc<ServerState>,
     app: Router,
     slug: String,
     platform: String,
@@ -143,6 +144,7 @@ async fn world() -> World {
         .unwrap();
     });
     World {
+        state: state.clone(),
         app: build_app_with_state(state.clone()).expect("router"),
         platform: issue_test_token_and_user("jordan.lee@state.edu"),
         compliance,
@@ -217,6 +219,7 @@ async fn a_label_flags_the_records_that_hold_the_field_and_removing_it_clears_th
 
     let (s, v) = put_labels(&w, &w.compliance, vec![label(&w, "students", "program", json!(true))]).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    common::settle_flags(&w.state);
     assert_eq!(flags(&ids), vec![true, true, false], "only the two that hold the field");
     let rows = fields(&w, &w.platform, "").await;
     let row = field_row(&rows, "students", "program");
@@ -224,6 +227,7 @@ async fn a_label_flags_the_records_that_hold_the_field_and_removing_it_clears_th
 
     let (s, v) = put_labels(&w, &w.compliance, vec![label(&w, "students", "program", Value::Null)]).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    common::settle_flags(&w.state);
     assert_eq!(flags(&ids), vec![false, false, false], "the two return to false");
     let n: i64 = db(|c| c.query_one("SELECT count(*) FROM data_labels", &[]).unwrap().get(0));
     assert_eq!(n, 0);

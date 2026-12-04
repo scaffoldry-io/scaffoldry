@@ -162,6 +162,33 @@ pub fn add_test_scim_credential(c: &mut postgres::Client) {
     .expect("add the test provisioning credential");
 }
 
+/// Runs the queued `recompute_flags` jobs to the end, as a server's workers do, and returns when no table is stale. A label change
+/// no longer sets the stored flags in its request, so a test that reads them runs this first.
+pub fn settle_flags(state: &SharedState) {
+    use scaffoldry_server::jobs::{JobConfig, JobRunner, JobState, JOB_KINDS};
+    let config = JobConfig { workers: 1, poll_ms: 50, state: Some(JobState(state.clone())), ..JobConfig::default() };
+    let runner = JobRunner::start(&state.repository, JOB_KINDS, config).expect("the job runner");
+    let url = state.repository.database_url();
+    let started = std::time::Instant::now();
+    loop {
+        let stale: i64 = {
+            let url = url.clone();
+            std::thread::spawn(move || {
+                let mut c = postgres::Client::connect(&url, postgres::NoTls).expect("the test database");
+                c.query_one("SELECT count(*) FROM flag_status WHERE wanted > done", &[]).expect("flag_status").get(0)
+            })
+            .join()
+            .expect("the database thread")
+        };
+        if stale == 0 {
+            break;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(120), "the flag jobs did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    runner.stop();
+}
+
 pub struct TestDb {
     name: String,
     url: String,

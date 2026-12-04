@@ -102,7 +102,7 @@ pub static JOB_KINDS: &[JobKind] = &[
     JobKind {
         name: "recompute_flags",
         title: "Updating sensitivity flags",
-        description: "Works out again which records hold sensitive content after a label changes.",
+        description: "Sets the stored sensitivity flag of every record of a table again after a label changes, and the table is treated as protected until it has finished.",
         max_attempts: 3,
         max_concurrent: 1,
         run: crate::index_jobs::recompute_flags,
@@ -675,6 +675,22 @@ pub(crate) fn enqueue_in_tx(
 ) -> Result<Uuid, RepositoryError> {
     check_clean(payload).map_err(RepositoryError::NotFound)?;
     insert_job(tx, kind, payload, created_by, dedupe_key)?.map_err(RepositoryError::Quota)
+}
+
+/// A job that a change in force needs, so a limit must not refuse it. It is added in the caller's transaction, once for each `payload`:
+/// a queued job with the same kind and payload is returned instead of a new one. A running job does not count, because it may have
+/// read what it works from before this change. The check and the insert are made under a lock on the payload, so two changes that
+/// arrive together queue one job.
+pub(crate) fn enqueue_once_in_tx(tx: &mut postgres::Transaction<'_>, kind: &str, payload: &Value, created_by: &str) -> Result<Uuid, RepositoryError> {
+    check_clean(payload).map_err(RepositoryError::NotFound)?;
+    let key = format!("{kind}:{payload}");
+    tx.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", &[&key])?;
+    if let Some(row) = tx.query_opt("SELECT id FROM jobs WHERE kind = $1 AND state = 'queued' AND payload = $2", &[&kind, payload])? {
+        return Ok(row.get(0));
+    }
+    let id = Uuid::new_v4();
+    tx.execute("INSERT INTO jobs (id, kind, payload, created_by) VALUES ($1, $2, $3, $4)", &[&id, &kind, payload, &created_by])?;
+    Ok(id)
 }
 
 pub fn get_job(repo: &PostgresRepository, id: Uuid) -> Result<Option<Job>, JobsError> {

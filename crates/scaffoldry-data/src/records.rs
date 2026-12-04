@@ -149,15 +149,110 @@ pub struct PagedRow {
     pub created_at: String,
 }
 
+/// The paging statements. The creation time is returned under the name `created_at_text`, not `created_at`. A statement that
+/// orders by `created_at` while it returns `created_at::text` under that same name orders by the text, and the paging index cannot
+/// serve a sort of text: the database reads the whole table and sorts it for every page. At a million rows that took 0.9 s a page
+/// (bulk writes phase 3). A test reads the plan of each statement.
+pub const PAGE_FIRST_SQL: &str = "SELECT id, data, created_at::text AS created_at_text FROM dataset_records \
+     WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL ORDER BY created_at, id LIMIT $3";
+pub const PAGE_AFTER_SQL: &str = "SELECT id, data, created_at::text AS created_at_text FROM dataset_records \
+     WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL AND (created_at, id) > ($3::text::timestamptz, $4::text) \
+     ORDER BY created_at, id LIMIT $5";
+/// The same two, each row locked `FOR SHARE` until the transaction ends. A job that copies a row's values into another table reads
+/// with these, so no write slips between its read and its insert.
+pub const LOCKED_FIRST_SQL: &str = "SELECT id, data, created_at::text AS created_at_text FROM dataset_records \
+     WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL ORDER BY created_at, id LIMIT $3 FOR SHARE";
+pub const LOCKED_AFTER_SQL: &str = "SELECT id, data, created_at::text AS created_at_text FROM dataset_records \
+     WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL AND (created_at, id) > ($3::text::timestamptz, $4::text) \
+     ORDER BY created_at, id LIMIT $5 FOR SHARE";
+
+fn paged<C: GenericClient>(c: &mut C, first: &str, next: &str, app_slug: &str, table_id: &str, after: Option<(&str, &str)>, limit: i64) -> Result<Vec<PagedRow>, postgres::Error> {
+    let rows = match after {
+        None => c.query(first, &[&app_slug, &table_id, &limit])?,
+        Some((at, id)) => c.query(next, &[&app_slug, &table_id, &at, &id, &limit])?,
+    };
+    Ok(rows.iter().map(|r| PagedRow { id: r.get(0), data: r.get(1), created_at: r.get(2) }).collect())
+}
+
 /// The next rows of a table after a cursor `(created_at, id)`, in the order the paging index holds them. `None` starts at the top.
 pub fn page_after<C: GenericClient>(c: &mut C, app_slug: &str, table_id: &str, after: Option<(&str, &str)>, limit: i64) -> Result<Vec<PagedRow>, postgres::Error> {
-    let (from_at, from_id) = (after.map(|a| a.0), after.map(|a| a.1));
-    let rows = c.query(
-        "SELECT id, data, created_at::text FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL \
-         AND ($3::text IS NULL OR (created_at, id) > ($3::text::timestamptz, $4::text)) ORDER BY created_at, id LIMIT $5",
-        &[&app_slug, &table_id, &from_at, &from_id, &limit],
-    )?;
-    Ok(rows.iter().map(|r| PagedRow { id: r.get(0), data: r.get(1), created_at: r.get(2) }).collect())
+    paged(c, PAGE_FIRST_SQL, PAGE_AFTER_SQL, app_slug, table_id, after, limit)
+}
+
+/// `page_after`, with each row locked against writers until the transaction ends.
+pub fn page_after_locked<C: GenericClient>(c: &mut C, app_slug: &str, table_id: &str, after: Option<(&str, &str)>, limit: i64) -> Result<Vec<PagedRow>, postgres::Error> {
+    paged(c, LOCKED_FIRST_SQL, LOCKED_AFTER_SQL, app_slug, table_id, after, limit)
+}
+
+/// How many live rows a table holds.
+pub fn count_live<C: GenericClient>(c: &mut C, app_slug: &str, table_id: &str) -> Result<i64, postgres::Error> {
+    Ok(c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL", &[&app_slug, &table_id])?.get(0))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Bulk writes phase 3: the stored flag, set again a page at a time
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// What a row's stored flag should be: it holds a value (not `null`, not empty text, not an empty list) in one of the fields in `$3`,
+/// or it carries a tag in `$4` (the categories settings mark protected), or the dataset's floor holds one. `a` is the table's alias
+/// with its dot, or empty. A flag set from this is the one a label change meant. It may lower a flag as well as raise it.
+fn flag_now(a: &str) -> String {
+    format!(
+        "(EXISTS (SELECT 1 FROM unnest($3::text[]) AS f(name) WHERE {a}data->f.name IS NOT NULL AND {a}data->f.name NOT IN ('null'::jsonb, '\"\"'::jsonb, '[]'::jsonb)) \
+         OR {a}tags && $4::text[] \
+         OR COALESCE((SELECT d.label_floor && $4::text[] FROM datasets d WHERE d.app_slug = $1 AND d.table_id = $2), false))"
+    )
+}
+
+/// One page of live rows, read and set in one statement. Parameters: app, table, the fields that are sensitive, the protected
+/// categories, the cursor `(created_at, id)` when there is one, and the page size. It returns how many rows the page read, how
+/// many flags it changed, and the last row's `(created_at, id)`.
+fn reflag_page_sql(after: bool) -> String {
+    let (cursor, limit) = if after { ("AND (created_at, id) > ($5::text::timestamptz, $6::text)", "$7") } else { ("", "$5") };
+    format!(
+        "WITH page AS (SELECT id, created_at FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL {cursor} \
+                       ORDER BY created_at, id LIMIT {limit}), \
+              changed AS (UPDATE dataset_records r SET is_ferpa_sensitive = {now} FROM page \
+                          WHERE r.id = page.id AND r.is_ferpa_sensitive IS DISTINCT FROM {now} RETURNING 1) \
+         SELECT (SELECT count(*) FROM page), (SELECT count(*) FROM changed), \
+                (SELECT created_at::text AS at FROM page ORDER BY created_at DESC, id DESC LIMIT 1), (SELECT id FROM page ORDER BY created_at DESC, id DESC LIMIT 1)",
+        now = flag_now("r."),
+    )
+}
+
+/// The text of the flag page statement, so a test can ask the database how it is run.
+pub fn reflag_page_statement(after: bool) -> String {
+    reflag_page_sql(after)
+}
+
+/// The result of one page: rows read, flags changed, and where the page ended.
+pub struct Reflagged {
+    pub read: i64,
+    pub changed: i64,
+    pub last: Option<(String, String)>,
+}
+
+/// Sets the stored flag of the next live rows of a table after a cursor, from what the rows hold now: the values in `names`, the tags in
+/// `keep`, and the dataset's floor. The page is one statement. It changes no data and no version, so it writes no history.
+pub fn reflag_page<C: GenericClient>(c: &mut C, app_slug: &str, table_id: &str, names: &[String], keep: &[String], after: Option<(&str, &str)>, limit: i64) -> Result<Reflagged, postgres::Error> {
+    let row = match after {
+        None => c.query_one(&reflag_page_sql(false), &[&app_slug, &table_id, &names, &keep, &limit])?,
+        Some((at, id)) => c.query_one(&reflag_page_sql(true), &[&app_slug, &table_id, &names, &keep, &at, &id, &limit])?,
+    };
+    Ok(Reflagged { read: row.get(0), changed: row.get(1), last: row.get::<_, Option<String>>(2).zip(row.get::<_, Option<String>>(3)) })
+}
+
+/// Sets the stored flag of up to `limit` rows in trash that do not hold the right one. A row that is set no longer matches, so
+/// calling this until it returns 0 visits each row once. Trash has no paging index, and this needs none.
+pub fn reflag_trashed<C: GenericClient>(c: &mut C, app_slug: &str, table_id: &str, names: &[String], keep: &[String], limit: i64) -> Result<i64, postgres::Error> {
+    let sql = format!(
+        "WITH todo AS (SELECT id FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NOT NULL AND is_ferpa_sensitive IS DISTINCT FROM {plain} \
+                       LIMIT $5 FOR UPDATE SKIP LOCKED) \
+         UPDATE dataset_records r SET is_ferpa_sensitive = {now} FROM todo WHERE r.id = todo.id",
+        plain = flag_now(""),
+        now = flag_now("r."),
+    );
+    Ok(c.execute(&sql, &[&app_slug, &table_id, &names, &keep, &limit])? as i64)
 }
 
 /// The JSON of the live rows of a table that carry these ids. An id that names no live row of the table is left out.
