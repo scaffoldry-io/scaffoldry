@@ -133,6 +133,16 @@ What phase 4 faces, at a million rows that an import made: convert and recalcula
 
 The approved limits in "The targets" are added to `million_writes`. A run that passes them is recorded in `docs/measurements/`.
 
+### Phase 4 is done in code, and not yet shown at a million rows
+
+The limits are hard assertions in `million_writes_test.rs`, each next to its operation, and a failed limit prints `LIMIT FAILED` after the report and fails the test. Four fixes are in: time-ordered record ids (36 characters: `rec_`, 12 hex digits of milliseconds, 20 hex digits of randomness), a writer guard that asks first whether any connection names the app (migration 0128), convert and recalc in two id ranges, and a retention first run in pages of 100 rows (the double run is fixed). The measurements are in `docs/measurements/bulk-writes.md`.
+
+What remains:
+- **The four legs at 1,000,000 rows have not run.** The session's disk could not hold a 7.2 GB database. Run each leg on a machine with 20 GB free, and read the CI time of each against the 37 minute budget.
+- **A person's PATCH during a job has a p95 of 53.9 ms** on the workstation, against 50 ms. Alone it is 30 to 40 ms. The PATCH itself must get cheaper first: 20 ms of it is the server's own work, not the database.
+- **The slowest batch of `recalc_field` is 0.9 to 2.3 s** in the runs at 500,000 rows. Likely cause: the GIN index flushes its pending list (4 MB) inside whichever statement fills it.
+- No Postgres setting was changed. Raising `max_wal_size` gave almost nothing, and a larger `gin_pending_list_limit` would slow search.
+
 ## Phase 5 — changing many rows in one action
 
 A person can change one field on many rows at once: a fill-down, a paste, or "set this field on every row of this filter". It is a job with progress, built on phase 2. It respects row rules, field rules and category gates, row by row. It can be undone as one batch, using the existing history undo. Up to an agreed size it runs at once. Above that it pages.
