@@ -1,9 +1,10 @@
 //! Bulk writes phases 1 and 3: measure how long every job that changes many rows takes at a million rows.
 //!
-//! Two tests, each marked `#[ignore]` because each loads 1,000,000 rows of thirty-two fields (five indexed). CI runs each in release
-//! mode in a job of its own: `cargo test --release -- --ignored million_writes_rewrite --exact`, and the same for
-//! `million_writes_loads`. Each runs its operations once, in order, on the same table, each started the way a person's action
-//! starts it, and waits for the job.
+//! Four tests, each marked `#[ignore]` because each loads 1,000,000 rows of thirty-two fields (five indexed). CI runs each in release
+//! mode in a job of its own, for example `cargo test --release -- --ignored million_writes_convert --exact`. Each runs its
+//! operations once, in order, on the same table, each started the way a person's action starts it, and waits for the job. Loading
+//! the rows through the API takes about 15 minutes on a CI runner, so each test holds about ten minutes of work and its job fits
+//! well inside its limit. A job that grows past about 37 minutes is split again, and its limit does not move.
 //!
 //! Everything goes through the API (bulk writes phase 3). The rows come from ten import files of 100,000 rows each, run by the job
 //! runner. The label change, the retention policy and the settings are routes. No test writes a row of app data with SQL. The
@@ -11,21 +12,25 @@
 //! Two things are not a person's action, and each says so where it is: the job `purge_expired` is queued the way the scheduler
 //! queues it, and the worker's connection is cut to stand in for a crash.
 //!
-//! `million_writes_rewrite` changes rows that are already there:
+//! `million_writes_convert` changes a field of rows that are already there:
 //! 1. a text field becomes a number (`convert_field`), after its dry run (`convert_preview`)
-//! 2. a formula changes, so every row's value is written again (`recalc_field`), while a person updates one record 200 times
-//! 3. a field becomes sortable, so its index is built (`build_index`)
-//! 4. a convert job loses its worker after ten batches, the lock runs out, and a new runner must finish it with no row converted twice
+//! 2. a convert job loses its worker after ten batches, the lock runs out, and a new runner must finish it with no row converted twice
 //!
-//! `million_writes_loads` flags, brings in and destroys rows:
+//! `million_writes_recalc` writes values again:
+//! 1. a formula changes, so every row's value is written again (`recalc_field`), while a person updates one record 200 times
+//! 2. a field becomes sortable, so its index is built (`build_index`)
+//!
+//! `million_writes_flags_import` flags and brings in rows:
 //! 1. a dataset floor tags every row with a protected category (the label change route). The route queues `recompute_flags` and
 //!    returns. Until the job has run, a read of any row says it is protected. The job then sets the flag of every row.
 //! 2. 100,000 more rows are imported from a file (`import_run`)
-//! 3. a person trashes 200 records, one request each. A retention policy of another workspace, with a maximum age of nought days,
-//!    ages the 100,000 rows of an app in that workspace into trash, and the retention job then destroys them (`purge_expired`).
+//!
+//! `million_writes_purge` destroys rows: a person trashes 200 records, one request each. A retention policy of another workspace,
+//! with a maximum age of nought days, ages the 100,000 rows of an app in that workspace into trash, and the retention job then
+//! destroys them (`purge_expired`).
 //!
 //! A conversion and a recalculation of a million rows run to the end. Before bulk writes phase 3 each was stopped after 150 s through the
-//! cancel a person has, because each took over 20 minutes. Each takes about five minutes now.
+//! cancel a person has, because each took over 20 minutes. Each takes about five minutes on a workstation and eight on a CI runner now.
 //!
 //! Each prints the time, the rows a second, the batches and the cost in statements for each operation. Each asserts that every row
 //! was written exactly once and that history, index rows and values match. No timing is asserted: this phase reports. A defect that
@@ -627,8 +632,8 @@ fn print_report(test: &str, w: &World, extra: &[String]) {
 // ---------------------------------------------------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "seeds 1,000,000 rows and rewrites them. CI runs it in release mode: cargo test --release -- --ignored million_writes_rewrite --exact"]
-async fn million_writes_rewrite() {
+#[ignore = "seeds 1,000,000 rows, converts a field of every row, and converts a second table across a restart. CI runs it in release mode: cargo test --release -- --ignored million_writes_convert --exact"]
+async fn million_writes_convert() {
     let mut w = world().await;
     let slug = w.slug.clone();
     let mut extra: Vec<String> = Vec::new();
@@ -660,7 +665,78 @@ async fn million_writes_rewrite() {
     assert_eq!((history, distinct), (done, done), "history holds one entry for each converted row, in the job's batch");
     w.ops.push(op);
 
-    // 2. A formula changes. A person updates one record 200 times alone, and then 200 times while the job writes the rows.
+    // 2. A conversion stops after ten batches and starts again. It converts a second table, so the test fits its hour.
+    w.preview("t2", RESTART).await;
+    w.approve(|m| m.tables[1].fields.iter_mut().find(|f| f.name == "code").unwrap().field_type = FieldType::Number, "second table code is a number").await;
+    let job = w.job_of("convert_field", "t2");
+    // The lock is short, so the test waits for it to run out as a restart does, and writes nothing to the jobs table itself.
+    let short = JobConfig { lock_secs: 3, heartbeat_secs: 1, recovery_secs: 1, state: Some(JobState(w.state.clone())), ..fast() };
+    let first_runner = JobRunner::start(&w.state.repository, JOB_KINDS, short).expect("the runner");
+    let started = Instant::now();
+    let stopped_at = loop {
+        let done: i64 = db(move |c| c.query_one("SELECT progress_done FROM jobs WHERE id = $1", &[&job]).unwrap().get(0));
+        if done >= 10 * CONVERT_BATCH {
+            break done;
+        }
+        assert!(started.elapsed() < Duration::from_secs(600), "the job never reached ten batches");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    // The worker is killed the way a crash kills it: its connection to the database ends, in the middle of the next batch.
+    let killed: i64 = db(|c| {
+        c.query_one(
+            "SELECT count(*) FILTER (WHERE pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() \
+             AND query ~ '^(UPDATE jobs SET (checkpoint|progress_done|locked_until)|SELECT cancel_requested FROM jobs)'",
+            &[],
+        )
+        .unwrap()
+        .get(0)
+    });
+    assert_eq!(killed, 1, "one worker holds the job");
+    first_runner.stop();
+    let (converted_at_stop, checkpoint_at_stop): (i64, Option<Value>) = {
+        let s = slug.clone();
+        db(move |c| {
+            let n: i64 = c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND table_id = 't2' AND jsonb_typeof(data->'code') = 'number'", &[&s]).unwrap().get(0);
+            let cp: Option<Value> = c.query_one("SELECT checkpoint FROM jobs WHERE id = $1", &[&job]).unwrap().get(0);
+            (n, cp)
+        })
+    };
+    assert!((10 * CONVERT_BATCH..RESTART).contains(&converted_at_stop), "the job stopped part of the way: {converted_at_stop} of {RESTART}");
+    let state_at_stop: String = db(move |c| c.query_one("SELECT state FROM jobs WHERE id = $1", &[&job]).unwrap().get(0));
+    assert_eq!(state_at_stop, "running", "a job whose worker died is still marked running until its lock runs out");
+    // The lock runs out on its own, three seconds after the last heartbeat. A new server starts its runner, finds the job once it has, and resumes it.
+    let (op, seen) = w.just_run("convert_field of the second table, after a restart (the lock ran out first, 3 s at most)", RESTART - converted_at_stop, job, None).await;
+    assert_eq!(seen.attempts, 2, "the job ran again");
+    let batch = seen.result.as_ref().unwrap()["batch_id"].as_str().unwrap().parse::<Uuid>().unwrap();
+    let (rows, history, distinct): (i64, i64, i64) = {
+        let s = slug.clone();
+        db(move |c| {
+            let n: i64 = c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND table_id = 't2' AND jsonb_typeof(data->'code') = 'number'", &[&s]).unwrap().get(0);
+            let h = c.query_one("SELECT count(*), count(DISTINCT record_id) FROM record_history WHERE app_slug = $1 AND batch_id = $2", &[&s, &batch]).unwrap();
+            (n, h.get(0), h.get(1))
+        })
+    };
+    assert_eq!(rows, RESTART, "every row is a number");
+    assert_eq!((history, distinct), (RESTART, RESTART), "history holds one entry for each row, and no row twice");
+    assert_eq!(w.count("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND table_id = 't2' AND version <> 2"), 0, "every row is at version 2, so none was written twice");
+    extra.push(format!(
+        "million_writes_convert: restart: the worker was killed with {converted_at_stop} of {RESTART} rows converted (progress {stopped_at}, checkpoint {}). The second attempt converted the other {} and finished. History holds {history} entries for {distinct} rows, so no row was converted twice.",
+        checkpoint_at_stop.map(|c| c.to_string()).unwrap_or_default(),
+        RESTART - converted_at_stop
+    ));
+    w.ops.push(op);
+
+    print_report("million_writes_convert", &w, &extra);
+}
+
+#[tokio::test]
+#[ignore = "seeds 1,000,000 rows, recalculates a formula while a person updates one record, and builds an index. CI runs it in release mode: cargo test --release -- --ignored million_writes_recalc --exact"]
+async fn million_writes_recalc() {
+    let mut w = world().await;
+    let slug = w.slug.clone();
+    let mut extra: Vec<String> = Vec::new();
+
+    // 1. A formula changes. A person updates one record 200 times alone, and then 200 times while the job writes the rows.
     w.approve(|m| m.tables[0].fields.iter_mut().find(|f| f.name == "calc").unwrap().formula_expression = Some("{amount} * 3".to_string()), "triple").await;
     let job = w.job_of("recalc_field", "t1");
     let person_row = ROWS / 2;
@@ -738,7 +814,7 @@ async fn million_writes_rewrite() {
     assert!(!live.is_empty(), "at least one update ran while the job did");
     w.ops.push(op);
 
-    // 3. A field becomes sortable. Its index is built from the data.
+    // 2. A field becomes sortable. Its index is built from the data.
     w.approve(|m| m.tables[0].fields.iter_mut().find(|f| f.name == "f01").unwrap().indexed = true, "sort by f01").await;
     let job = w.job_of("build_index", "t1");
     let (op, seen) = w.just_run("build_index: one field, every row", ROWS, job, None).await;
@@ -753,84 +829,24 @@ async fn million_writes_rewrite() {
         assert_eq!(w.index_misses(field, column, expr, None), 0, "every row has an index row for {field} that holds its value");
     }
 
-    // 4. A conversion stops after ten batches and starts again. It converts a second table, so the test fits its hour.
-    w.preview("t2", RESTART).await;
-    w.approve(|m| m.tables[1].fields.iter_mut().find(|f| f.name == "code").unwrap().field_type = FieldType::Number, "second table code is a number").await;
-    let job = w.job_of("convert_field", "t2");
-    // The lock is short, so the test waits for it to run out as a restart does, and writes nothing to the jobs table itself.
-    let short = JobConfig { lock_secs: 3, heartbeat_secs: 1, recovery_secs: 1, state: Some(JobState(w.state.clone())), ..fast() };
-    let first_runner = JobRunner::start(&w.state.repository, JOB_KINDS, short).expect("the runner");
-    let started = Instant::now();
-    let stopped_at = loop {
-        let done: i64 = db(move |c| c.query_one("SELECT progress_done FROM jobs WHERE id = $1", &[&job]).unwrap().get(0));
-        if done >= 10 * CONVERT_BATCH {
-            break done;
-        }
-        assert!(started.elapsed() < Duration::from_secs(600), "the job never reached ten batches");
-        std::thread::sleep(Duration::from_millis(2));
-    };
-    // The worker is killed the way a crash kills it: its connection to the database ends, in the middle of the next batch.
-    let killed: i64 = db(|c| {
-        c.query_one(
-            "SELECT count(*) FILTER (WHERE pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() \
-             AND query ~ '^(UPDATE jobs SET (checkpoint|progress_done|locked_until)|SELECT cancel_requested FROM jobs)'",
-            &[],
-        )
-        .unwrap()
-        .get(0)
-    });
-    assert_eq!(killed, 1, "one worker holds the job");
-    first_runner.stop();
-    let (converted_at_stop, checkpoint_at_stop): (i64, Option<Value>) = {
-        let s = slug.clone();
-        db(move |c| {
-            let n: i64 = c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND table_id = 't2' AND jsonb_typeof(data->'code') = 'number'", &[&s]).unwrap().get(0);
-            let cp: Option<Value> = c.query_one("SELECT checkpoint FROM jobs WHERE id = $1", &[&job]).unwrap().get(0);
-            (n, cp)
-        })
-    };
-    assert!((10 * CONVERT_BATCH..RESTART).contains(&converted_at_stop), "the job stopped part of the way: {converted_at_stop} of {RESTART}");
-    let state_at_stop: String = db(move |c| c.query_one("SELECT state FROM jobs WHERE id = $1", &[&job]).unwrap().get(0));
-    assert_eq!(state_at_stop, "running", "a job whose worker died is still marked running until its lock runs out");
-    // The lock runs out on its own, three seconds after the last heartbeat. A new server starts its runner, finds the job once it has, and resumes it.
-    let (op, seen) = w.just_run("convert_field of the second table, after a restart (the lock ran out first, 3 s at most)", RESTART - converted_at_stop, job, None).await;
-    assert_eq!(seen.attempts, 2, "the job ran again");
-    let batch = seen.result.as_ref().unwrap()["batch_id"].as_str().unwrap().parse::<Uuid>().unwrap();
-    let (rows, history, distinct): (i64, i64, i64) = {
-        let s = slug.clone();
-        db(move |c| {
-            let n: i64 = c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND table_id = 't2' AND jsonb_typeof(data->'code') = 'number'", &[&s]).unwrap().get(0);
-            let h = c.query_one("SELECT count(*), count(DISTINCT record_id) FROM record_history WHERE app_slug = $1 AND batch_id = $2", &[&s, &batch]).unwrap();
-            (n, h.get(0), h.get(1))
-        })
-    };
-    assert_eq!(rows, RESTART, "every row is a number");
-    assert_eq!((history, distinct), (RESTART, RESTART), "history holds one entry for each row, and no row twice");
-    assert_eq!(w.count("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND table_id = 't2' AND version <> 2"), 0, "every row is at version 2, so none was written twice");
-    extra.push(format!(
-        "million_writes_rewrite: restart: the worker was killed with {converted_at_stop} of {RESTART} rows converted (progress {stopped_at}, checkpoint {}). The second attempt converted the other {} and finished. History holds {history} entries for {distinct} rows, so no row was converted twice.",
-        checkpoint_at_stop.map(|c| c.to_string()).unwrap_or_default(),
-        RESTART - converted_at_stop
-    ));
-    w.ops.push(op);
-
     // The person's updates.
-    extra.push(format!("million_writes_rewrite: one person updating one record {UPDATES} times, each a PATCH through the API, before and during the recalculation:"));
+    extra.push(format!("million_writes_recalc: one person updating one record {UPDATES} times, each a PATCH through the API, before and during the recalculation:"));
     extra.push("| When | Updates | Median | p95 | Slowest |".to_string());
     extra.push("| --- | --- | --- | --- | --- |".to_string());
     for (when, d) in [("alone, before the job", &alone), ("while the job ran", &live), ("all of the second 200", &all)] {
         extra.push(format!("| {when} | {} | {} | {} | {} |", d.len(), ms(median(d).unwrap()), ms(p95(d)), ms(*d.iter().max().unwrap())));
     }
-    print_report("million_writes_rewrite", &w, &extra);
+    print_report("million_writes_recalc", &w, &extra);
 }
+
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Flagging, bringing in and destroying rows
 // ---------------------------------------------------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "seeds 1,000,000 rows and flags, imports and purges. CI runs it in release mode: cargo test --release -- --ignored million_writes_loads --exact"]
-async fn million_writes_loads() {
+#[ignore = "seeds 1,000,000 rows, flags every row, and imports 100,000 more. CI runs it in release mode: cargo test --release -- --ignored million_writes_flags_import --exact"]
+async fn million_writes_flags_import() {
     let mut w = world().await;
     let slug = w.slug.clone();
     let mut extra: Vec<String> = Vec::new();
@@ -864,7 +880,7 @@ async fn million_writes_loads() {
     assert_eq!(s, StatusCode::OK, "{one}");
     assert_eq!(one["is_ferpa_sensitive"], true, "a row of a table that is behind reads as protected");
     extra.push(format!(
-        "million_writes_loads: the label-floor route returned in {} for a table of {ROWS} rows and wrote no row. It queued one job. A read of a row before the job ran said the row was protected.",
+        "million_writes_flags_import: the label-floor route returned in {} for a table of {ROWS} rows and wrote no row. It queued one job. A read of a row before the job ran said the row was protected.",
         ms(route)
     ));
     let job = w.job_of("recompute_flags", "t1");
@@ -906,7 +922,17 @@ async fn million_writes_loads() {
     assert_eq!(no_calc, 0, "every imported row holds the value of the formula field");
     w.ops.push(op);
 
-    // 3. A person trashes records one request at a time. A retention policy of another workspace then ages 100,000 rows of an app
+    print_report("million_writes_flags_import", &w, &extra);
+}
+
+#[tokio::test]
+#[ignore = "seeds 1,000,000 rows, trashes 200 by hand, and ages and destroys 100,000 rows of another workspace. CI runs it in release mode: cargo test --release -- --ignored million_writes_purge --exact"]
+async fn million_writes_purge() {
+    let mut w = world().await;
+    let slug = w.slug.clone();
+    let mut extra: Vec<String> = Vec::new();
+
+    // 1. A person trashes records one request at a time. A retention policy of another workspace then ages 100,000 rows of an app
     // there into trash, and the retention job destroys them. The app has its own workspace because a maximum age of nought days
     // expires every row in the scope of the policy, and the table of a million rows must not be in it.
     let hand: Vec<String> = (1..=TRASHED_BY_HAND).map(|n| w.id_of(n)).collect();
@@ -923,7 +949,7 @@ async fn million_writes_loads() {
     assert_eq!(stats.table("dataset_records").1, TRASHED_BY_HAND, "every record is trashed exactly once");
     assert_eq!(w.count("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND table_id = 't1' AND deleted_at IS NOT NULL"), TRASHED_BY_HAND);
     extra.push(format!(
-        "million_writes_loads: DELETE route: {TRASHED_BY_HAND} records trashed one request each in {} (median {}, p95 {}, slowest {}). At that speed {AGED} records take {}. Each request ran {:.0} transactions and {:.0} scans.",
+        "million_writes_purge: DELETE route: {TRASHED_BY_HAND} records trashed one request each in {} (median {}, p95 {}, slowest {}). At that speed {AGED} records take {}. Each request ran {:.0} transactions and {:.0} scans.",
         secs(total),
         ms(median(&each).unwrap()),
         ms(p95(&each)),
@@ -1001,7 +1027,7 @@ async fn million_writes_loads() {
     }
     assert_eq!(op.stats.table("dataset_records").2, AGED, "every trashed row is deleted exactly once");
     assert_eq!(aged_trashed(&w), 0, "nothing is left in trash");
-    assert_eq!(w.live_rows(), ROWS + IMPORT - TRASHED_BY_HAND, "the million table lost only the 200 a person trashed");
+    assert_eq!(w.live_rows(), ROWS - TRASHED_BY_HAND, "the million table lost only the 200 a person trashed");
     assert_eq!(op.stats.table("record_history").2, destroyed_history, "the history of the destroyed rows went with them, and no other");
     let aged_slug_c = aged_slug.clone();
     let certified: i64 = db(move |c| c.query_one("SELECT (counts->>'records')::bigint FROM purge_certificates WHERE app_slug = $1 ORDER BY run_at DESC LIMIT 1", &[&aged_slug_c]).unwrap().get(0));
@@ -1012,5 +1038,6 @@ async fn million_writes_loads() {
     for (field, column, expr) in INDEXED {
         assert_eq!(w.index_misses(field, column, expr, Some(false)), 0, "every seeded row has an index row for {field} that holds its value");
     }
-    print_report("million_writes_loads", &w, &extra);
+    print_report("million_writes_purge", &w, &extra);
 }
+

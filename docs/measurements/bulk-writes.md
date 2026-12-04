@@ -318,6 +318,30 @@ The cutoff is gone. A conversion took 315 s and a recalculation 299 s, and the t
 
 CI history on `main` on 2026-12-03 shows each job's test step took 379 s more than the test (rewrite) and 244 s more (loads) in phase 2. With those, the full runs should take about 31 and 30 minutes of the 45. By the stated rule, the build takes about 10 minutes, so the spare is 45 - 10 - 24.9 = 10.1 minutes for `million-writes` and 45 - 10 - 26.3 = 8.7 minutes for `million-writes-loads`. Both are at least 8. The run of 2026-12-02 had a cold cache and its steps took 2,460 s and 2,217 s, 1,055 s and 919 s more than the tests. On that cache the two jobs would take about 42 and 41 minutes. If CI shows more than about 37 minutes for either job, split it. No timeout was changed.
 
+On the first CI run with the cutoff gone (2026-12-04), `million-writes` took 42 min 55 s and `million-writes-loads` 38 min 06 s, both past the 37-minute line. A runner is slower than this machine:
+
+| Step on a CI runner | Time |
+| --- | --- |
+| Build | about 6 minutes |
+| Loading 1,000,000 rows through the import routes | 892 s and 924 s (each file of 100,000 rows takes 68 s at first and 117 s at the end) |
+| `convert_field` | 478 s (2,093 rows/s) |
+| `recalc_field` | 454 s (2,202 rows/s) |
+| `build_index` | 151 s (6,632 rows/s) |
+| `recompute_flags` | 212 s (4,715 rows/s) |
+| `import_run` of 100,000 rows | 105 s |
+| `purge_expired`, first run | 310 s |
+
+So the two tests are now four, and `million-writes` is one job with a leg for each. Each leg seeds its own rows and runs about ten minutes of jobs:
+
+| Leg | Its jobs |
+| --- | --- |
+| `convert` | the conversion and the restart |
+| `recalc` | the recalculation with the person's updates, and the index build |
+| `flags_import` | the flag change and the import |
+| `purge` | trashing by hand and the two retention runs |
+
+Each leg should take 27 to 32 minutes of its 45. No timeout was changed. The seed is the larger part of each leg, so a faster import (phase 4) shortens all four.
+
 `million_rows_test` keeps its SQL seed. Its CI job took 43 min 02 s of 45 on 2026-12-03. Loading its million rows through the API takes about 6 minutes longer, so it would not fit.
 
 ## What the tests no longer do
