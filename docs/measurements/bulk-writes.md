@@ -365,7 +365,7 @@ The retention policy has its own workspace because a maximum age of nought days 
 2. **Remains.** The retention job still ran twice (attempts: 2) in both runs. Its first run is one transaction of 228 s and 235 s, longer than its 60 s lock.
 3. **New.** The import slows as the table grows, and an imported row has a random id. See above.
 4. **New.** A flag job that fails for good, or is cancelled, leaves its table protected until the next label change queues another. Nothing queues one on its own. Safe, and it needs a person to notice.
-5. **Not fixed.** `content_scan.rs` orders its pages by the same shadowed column, so the sensitive content scan still sorts the table for every page.
+5. **Fixed in phase 4.** `content_scan.rs` ordered its pages by the same shadowed column, so the sensitive content scan sorted the table for every page. Its page statement now names the text column `created_at_text` (`SCAN_PAGE`), and a test reads the plan.
 6. **Not changed.** The automation check in `service/records.rs` passes `is_ferpa_sensitive: false` to the policy engine. A button press reads the stored flag and the table's state. No guard template covers `run_automation`, so a test through the API cannot show a refusal that turns on the flag.
 
 ## The printed tables
@@ -520,7 +520,7 @@ The CI run of the change above still failed two limits. Recalc's slowest batch w
 | `shared_buffers` | 128 MB | 2 GB, set by `POSTGRES_SHARED_BUFFERS` | Cache for a 7 GB table. Set it to about a quarter of the machine's memory. |
 | `max_wal_size` | 1 GB | 8 GB | A checkpoint every 9 to 15 s during a bulk job becomes one every minute or more. |
 | `checkpoint_completion_target` | 0.9 | 0.9 | Already the default since PostgreSQL 14. It is set so the choice is visible. |
-| `wal_compression` | off | off | Tried on and removed: see below. |
+| `wal_compression` | off | lz4 | pglz (`on`) was tried and removed. lz4 went in after: see "Compressing the log with lz4". |
 | `shm_size` (container) | 64 MB | 1 GB | Room for parallel queries' shared memory. |
 
 The cost is more memory, up to 8 GB more disk for the log, and a longer recovery after a crash.
@@ -556,3 +556,36 @@ A person's own write is not changed. It keeps the default and waits for the disk
 **Retention report.** The retention result had no count of batches of 1 s or more, so the million test printed "0 batches of 1 s or more" beside a slowest batch of 2,252.7 ms. The run now counts them (`purge::Timing`), and a test checks the count.
 
 **Result.** Not yet measured on CI at 1,000,000 rows. That run is the test of whether the person's PATCH p95 falls under 50 ms and the slow batches go.
+
+### What CI showed with the batches committing early (head 2e6a73e, then 088f1bc)
+
+The runs at 2e6a73e and 088f1bc printed the waits of every backend, sampled every 10 ms (`tests/common/waits.rs`). They change nothing and are not a limit.
+
+| Operation | Limit | 2e6a73e | 088f1bc |
+|---|---|---|---|
+| `recalc_field`, slowest batch | under 1,000 ms | 4,304.7 ms | 393.8 ms. Passes. |
+| `recalc_field`, a person's PATCH p95 during the job | 50 ms | 163.9 ms | 79.9 ms (16.3 ms median alone, 26.1 ms during). Fails. |
+| `recompute_flags`, slowest batch | under 1,000 ms | 1,623.5 ms | 1,108.6 ms (3 batches of 1 s or more). Fails. |
+| `convert_field`, slowest batch after a restart | under 1,000 ms | 1,033.7 ms | 1,140.2 ms (1 batch). Fails. The main conversion's slowest was 963.8 ms. |
+| `import_run`, 100,000 rows | under 60 s | 52.0 s | 71.1 s. Fails. |
+
+At 2e6a73e the runner's disk was slow: recalc's long batches waited on reading the table (`IO:DataFileRead`). The flag job's long batches came from the sensitive content scan's page statement, which sorted the table for every page (finding 5, now fixed).
+
+At 088f1bc, the flag job's three long batches waited on reading the table from disk (`IO:DataFileRead`) and on the search index's list (`Lock:page`). The import ran on a runner where every 100,000-row seed file, loaded through the same route, took 65 to 72 s. On the recalc leg's runner they took 41 to 51 s. The restart conversion had no wait diagnostics; the convert leg prints them from the next run on.
+
+At 088f1bc, 11 of 112 PATCHes took over 50 ms. In each, a backend waited on the log for most of the PATCH: 4 to 14 samples of `LWLock:WALWrite` or `IO:WalSync`. The job's batches commit without waiting, so the backend waiting is most likely the person's own commit. The sampler counts a backend as the person's only when it sees the person's `UPDATE`, so a commit wait falls on the job's side of the table. A person's commit waits until the disk has the log up to its own entry, and the job's log is ahead of it. Several slow PATCHes also fell while a checkpoint was writing, when each page a job first changes goes into the log whole.
+
+### Compressing the log with lz4
+
+Less log means less for a person's commit to wait on. A test on a 200,000-row table with the same shape (32 fields in `jsonb`, five indexes on fields, a GIN index on `search`) updated every row in batches of 1,000 after a checkpoint. Each pair ran off, then lz4, on PostgreSQL 16 in the development container.
+
+| Run | Log per row, off | Log per row, lz4 | Less | Time, off | Time, lz4 |
+|---|---|---|---|---|---|
+| 1 | 6,674 B | 5,009 B | 25% | 12.3 s | 13.5 s |
+| 2 | 7,224 B | 5,498 B | 24% | 13.7 s | 14.8 s |
+| 3 | 7,962 B | 5,940 B | 25% | 14.8 s | 16.9 s |
+
+The table grew between runs, so the sizes rise. Each pair is comparable. pglz, the compressor that `on` chooses, took 18.0 s against 10.3 s for lz4 in an earlier pair. That matches the slower inserts it caused on CI. `deploy/docker-compose.yml` now sets `wal_compression=lz4`. The official PostgreSQL images are built with lz4.
+
+**Result.** Not yet measured on CI at 1,000,000 rows.
+

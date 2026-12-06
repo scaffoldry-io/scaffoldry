@@ -710,6 +710,7 @@ async fn million_writes_convert() {
     assert_eq!(w.count("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND jsonb_typeof(data->'code') = 'number'"), 0, "the approval writes no value");
     let job = w.job_of("convert_field", "t1");
     let (op, seen) = w.just_run("convert_field: text to number", ROWS, job, None).await;
+    convert_waits(&seen, "convert_field");
     let done = op.rows;
     let batch = seen.result.as_ref().map(|r| r["batch_id"].as_str().unwrap().to_string());
     assert_eq!(op.attempts, Some(1), "the job ran once");
@@ -774,6 +775,7 @@ async fn million_writes_convert() {
     assert_eq!(state_at_stop, "running", "a job whose worker died is still marked running until its lock runs out");
     // The lock runs out on its own, three seconds after the last heartbeat. A new server starts its runner, finds the job once it has, and resumes it.
     let (op, seen) = w.just_run("convert_field of the second table, after a restart (the lock ran out first, 3 s at most)", RESTART - converted_at_stop, job, None).await;
+    convert_waits(&seen, "convert_field after a restart");
     assert_eq!(seen.attempts, 2, "the job ran again");
     let batch = seen.result.as_ref().unwrap()["batch_id"].as_str().unwrap().parse::<Uuid>().unwrap();
     let (rows, history, distinct): (i64, i64, i64) = {
@@ -797,6 +799,14 @@ async fn million_writes_convert() {
     w.ops.push(op);
 
     print_report("million_writes_convert", &w, &extra);
+}
+
+/// The waits of a conversion, printed before its limits are asserted. They change nothing and are not a limit.
+fn convert_waits(seen: &Seen, title: &str) {
+    let sampled = seen.sampled.as_ref().expect("the sampler ran");
+    println!("\nmillion_writes_convert: diagnostics of {title}. Samples of pg_stat_activity every 10 ms on a connection of its own. They change nothing and are not a limit.");
+    sampled.overall(title);
+    sampled.job_transactions(title, BATCH_MAX);
 }
 
 #[tokio::test]
