@@ -646,5 +646,19 @@ The first table's conversion was faster too. Its second range began with no star
 
 The flag job's slowest "batch" at 13a9f02 was 1,309.5 ms, measured between two moves of its progress. None of its page transactions was a second long. The longest transaction, 1,178 ms, was the emptying of the search list, waiting on `Lock:page` while the database emptied the same list. That runs between two pages and holds no lock of a row. The flag job now reports the time of each page's transaction, its pages of the trash included, as the walks and the index build do (`pace::Batches`). The million test prints the time between two moves of the progress beside it.
 
-**Result.** Not yet measured on CI at 1,000,000 rows.
+**Result on CI (head 238d63c).** Every limit holds but one: a person's PATCH p95 during recalc, 53.8 ms against 50 ms.
+
+| Operation | Limit | 238d63c |
+|---|---|---|
+| `convert_field`, 1,000,000 rows | under 300 s, 3,500 rows/s | 208.7 s, 4,791 rows/s. Slowest batch 595.6 ms. Passes. |
+| `convert_field` after a restart, slowest batch | under 1,000 ms | 54.4 ms. Passes. |
+| `recalc_field`, 1,000,000 rows | under 300 s, 3,500 rows/s | 143.4 s, 6,975 rows/s. Slowest batch 384.9 ms. Passes. |
+| `build_index`, 1,000,000 rows | under 300 s, 3,500 rows/s | 70.7 s, 14,137 rows/s. Slowest page 512.9 ms. Passes. |
+| `recompute_flags`, 1,000,000 rows | under 300 s, 3,500 rows/s | 118.4 s, 8,447 rows/s. Slowest page 591.0 ms; slowest time between two moves of the progress 804.3 ms. Passes. |
+| `import_run`, 100,000 rows | under 60 s | 54.4 s. Passes. |
+| `purge_expired`, first run, slowest batch | under 1,000 ms | 993.7 ms. Passes, with little room. |
+| `purge_expired`, second run, slowest batch | under 1,000 ms | 201.4 ms. Passes. |
+| `recalc_field`, a person's PATCH p95 | 50 ms | 53.8 ms (16.4 ms alone). Fails. |
+
+Over the last five runs a person's PATCH p95 during recalc was 79.9, 110.3, 92.3, 121.4 and 53.8 ms. It followed the runner: the median with no job running was 16.3, 21.0, 19.4, 21.6 and 16.4 ms. Where the sampler caught the person's own backend during a slow PATCH, it waited for the log to reach the disk. What is left is the runner's disk or the durability of a person's save, and both are the owner's decision.
 
