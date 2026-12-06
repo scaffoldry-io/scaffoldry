@@ -121,10 +121,8 @@ type PageWork = std::sync::Arc<dyn Fn(&mut postgres::Transaction<'_>, &[PageRow]
 /// of the table nearly doubled the rows a second in the database alone (6,700 for one, 13,000 for two, measured on a workstation of
 /// four cores), and a third added 15% and made the slowest page 1.4 to 2.4 s. The ranges hold different rows, so no page waits for another.
 const WALK_RANGES: usize = 2;
-/// After a page that took `t`, a worker rests `t / YIELD_DIVISOR`. With two workers resting half a page, the job kept about 1.3 of a
-/// 4-core runner's cores busy, and a person's PATCH during recalc had a p95 of 54.3 ms against 27.6 ms with no job (CI, 1,000,000 rows,
-/// 5,696 rows a second). Resting a whole page keeps about one core busy, for an expected 4,300 rows a second.
-const YIELD_DIVISOR: u32 = 1;
+/// After a page that took `t`, a worker rests `t / YIELD_DIVISOR`.
+const YIELD_DIVISOR: u32 = 2;
 /// A table with fewer pages than this is walked in one range: the second range would only start up.
 const WALK_MIN_PAGES: i64 = 8;
 
