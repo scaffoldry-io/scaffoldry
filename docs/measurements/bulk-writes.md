@@ -602,4 +602,30 @@ The table grew between runs, so the sizes rise. Each pair is comparable. pglz, t
 
 The first page of the conversion resumed after a restart took over a second in three runs in a row: 1,033.7, 1,140.2 and 1,056.7 ms. The pages after it took 60 to 80 ms. The diagnostics at aa564f3 show that page half on the CPU and half reading and writing data pages: the cache was cold, and the job's first page has no time to be sized by. `Pace` now begins at a quarter of the size the job was given and grows by a quarter after each quick batch. A job of 500 rows to a batch takes 125, 156, 195, 243, 303, 378 and 472 rows before its full size, seven batches. The import, the walks of recalc and convert, the index build and the flag job all start this way. The retention job's batches are a fixed 100 rows and are not changed.
 
+**Result on CI (head b46a998).** Flags, import and retention passed. Recalc's person p95 and convert's restart did not.
+
+| Operation | Limit | b46a998 |
+|---|---|---|
+| `recalc_field`, slowest batch | under 1,000 ms | 835.6 ms. Passes. |
+| `recalc_field`, a person's PATCH p95 | 50 ms | 92.3 ms, slowest 719.8 ms. Fails. |
+| `build_index`, slowest batch | under 1,000 ms | 1,207.8 ms (1). Fails, the first time. Measured between two moves of the progress. |
+| `recompute_flags`, slowest batch | under 1,000 ms | 804.7 ms. Passes. |
+| `import_run`, 100,000 rows | under 60 s | 51.0 s. Passes. |
+| `convert_field`, slowest batch | under 1,000 ms | 876.1 ms. Passes. |
+| `convert_field` after a restart, slowest batch | under 1,000 ms | 1,088.6 ms. Fails. The first page again: 1,087 ms, 71 of 108 samples on the CPU. |
+| `purge_expired`, first run, slowest batch | under 1,000 ms | 723.7 ms. Passes. |
+
+The slow start did not change the restart's first page, which now held about 125 rows. So the cost was not in the rows.
+
+### A walk starts right before the first row of its table
+
+A walk reads each page in the order of the ids: `id > after AND id <= to ORDER BY id`, filtered by app and table. No index starts with the table and then the id, so the primary key is read in order and each row is checked. A range with no start, which is the first range of every walk, began at the very first id. Ids are made in time order, and the second table's rows were made after the first table's million. So the first page of the second table read and checked a million rows before it found its own, inside its transaction and holding its locks. That is the 71 samples on the CPU. The walk of the first table never paid it, because its ids come first.
+
+The walk now asks for the largest id before the table's first row (`PostgresRepository::id_before_table`) and starts there. It asks once, before any page, and holds no lock. The read it does is the same read the first page did, now outside the page. A range resumed after a restart that had not started is started the same way. The end of the last range is not bounded, so a row added during the job is still reached. A test makes rows of another app whose ids come before and after a table's, and checks the start (`calc_recalc_test.rs`).
+
+### The index build reports the time of each page
+
+The index build's batches were timed by the test from two moves of the job's progress. That time also holds the job's own saves (the lock, the progress and the checkpoint), which are not a page. The walks already report the time of each page's transaction, from its first statement to its commit, and the test reads that. The index build now does the same: its result carries `batches`, `slowest_batch_ms` and `batches_over_one_second`. The million test prints the old measure beside it, so both are on the record. The recalc leg prints the index build's waits too.
+
 **Result.** Not yet measured on CI at 1,000,000 rows.
+

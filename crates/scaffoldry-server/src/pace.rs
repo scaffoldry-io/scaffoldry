@@ -105,6 +105,22 @@ pub fn async_commit(tx: &mut postgres::Transaction<'_>) -> Result<(), postgres::
 }
 
 impl PostgresRepository {
+    /// The largest id before the first live row of a table, of any table, or `None` when nothing comes before it or the table has no row.
+    /// A walk reads its pages in the order of the ids, so a range with no start reads every row of every table whose ids come before its
+    /// own, inside its first page. A range that starts after this id starts at the table's first row. The lookup reads what it must once,
+    /// before any page, and holds no lock.
+    pub fn id_before_table(&self, app: &str, table: &str) -> Result<Option<String>, RepositoryError> {
+        let (app, table) = (app.to_string(), table.to_string());
+        self.with_client(move |c| {
+            Ok(c.query_one(
+                "SELECT max(id) FROM dataset_records WHERE id < \
+                 (SELECT min(id) FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL)",
+                &[&app, &table],
+            )?
+            .get(0))
+        })
+    }
+
     /// Empties the pending list of the GIN index on `search`: its entries go into the index itself, and no write waits for it again until
     /// the list has grown once more.
     pub fn clean_search_list(&self) -> Result<(), RepositoryError> {

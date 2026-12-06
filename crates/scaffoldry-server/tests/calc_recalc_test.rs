@@ -556,3 +556,30 @@ async fn a_walk_empties_the_search_list_between_its_pages() {
     let after = db(common::pending_rows);
     assert!(after < 8_000, "the job wrote 20,000 rows and the list holds {after} entries, so it was emptied on the way (without that it holds {})", before + 20_000);
 }
+
+// 11. Bulk writes phase 4: a walk starts right before the first row of its table. Its page is read in the order of the ids, and a range
+// with no start reads every row of every table whose ids come before it. On CI the first page of a second table, whose ids came after a
+// million rows of the first, took over a second in four runs, and the pages after it 60 to 80 ms.
+#[tokio::test]
+async fn a_walk_starts_right_before_the_first_row_of_its_table() {
+    let db_ = common::TestDb::new();
+    let w = world().await;
+    go_live(&w, 300).await;
+    let slug = w.slug.clone();
+    // Rows of another app whose ids sort before and after this table's ids.
+    db(|c| {
+        c.batch_execute(
+            "INSERT INTO dataset_records (id, app_slug, data, ceds_mapping, is_ferpa_sensitive, table_id) \
+             SELECT p || lpad(g::text, 6, '0'), 'other-app', '{}'::jsonb, '{}'::jsonb, false, 't1' \
+             FROM generate_series(1, 500) g, (VALUES ('rec-'), ('zzz-')) AS v(p)",
+        )
+        .unwrap()
+    });
+    let repo = repo();
+    let before = repo.id_before_table(&slug, "t1").expect("the lookup");
+    assert_eq!(before.as_deref(), Some("rec-000500"), "the largest id before the table's first row");
+    assert_eq!(repo.id_before_table("no-such-app", "t1").expect("the lookup"), None, "a table with no rows has no start");
+    let first: String = db(move |c| c.query_one("SELECT min(id) FROM dataset_records WHERE app_slug = $1", &[&slug]).unwrap().get(0));
+    assert!(before.unwrap() < first, "it is before the first row");
+    drop(db_);
+}

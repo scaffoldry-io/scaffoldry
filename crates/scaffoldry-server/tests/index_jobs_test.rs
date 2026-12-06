@@ -488,4 +488,12 @@ async fn the_index_build_writes_smaller_pages_when_the_rows_are_slow() {
     let sizes: Vec<i64> = index_rows.iter().map(|n| n / per_record).collect();
     assert_eq!(sizes[0], 250, "the first page is a quarter of the size the job was given, 1,000: {sizes:?}");
     assert!(sizes[1] < 250 && sizes[2] <= 150, "a slow page makes the next ones smaller: {sizes:?}");
+    // The job reports the time of each page's transaction, from its first statement to its commit, as the walks do. Each record's index
+    // rows take a millisecond here, so no page is quicker than its rows. The rows are slow on purpose, so a page may be over a second.
+    let result = job.result.expect("a result");
+    assert_eq!(result["batches"].as_u64(), Some(sizes.len() as u64), "one batch for each page: {result}");
+    let slowest = result["slowest_batch_ms"].as_f64().expect("the slowest batch");
+    assert!(slowest >= *sizes.iter().max().unwrap() as f64, "the slowest page took at least a millisecond a record: {result}");
+    let over = result["batches_over_one_second"].as_u64().expect("the count of pages of a second or more");
+    assert_eq!(over > 0, slowest >= 1_000.0, "the count agrees with the slowest page: {result}");
 }

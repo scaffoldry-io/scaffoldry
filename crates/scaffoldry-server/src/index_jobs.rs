@@ -77,6 +77,9 @@ pub fn build_index(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
     let total: i64 = repo.with_client(move |c| Ok(scaffoldry_data::records::count_live(c, &slug, &table)?)).map_err(retry)?;
     let (mut after, mut done) = resume_point(ctx);
     let mut pace = Pace::new(t.batch);
+    // The time of each page's transaction, from its first statement to its commit, as the walks report it. The time between two moves of
+    // the progress also holds the job's own saves, which are not a page.
+    let (mut batches, mut slowest, mut over_second) = (0u64, std::time::Duration::ZERO, 0u64);
     loop {
         if ctx.cancelled()? {
             return Err(JobError::Cancelled);
@@ -92,7 +95,11 @@ pub fn build_index(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
                 Ok(b)
             })
             .map_err(retry)?;
-        pace.took(batch.read as i64, started.elapsed());
+        let took = started.elapsed();
+        pace.took(batch.read as i64, took);
+        batches += 1;
+        slowest = slowest.max(took);
+        over_second += u64::from(took >= std::time::Duration::from_secs(1));
         done += batch.read as i64;
         if batch.last.is_some() {
             after = batch.last;
@@ -111,7 +118,13 @@ pub fn build_index(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
         Ok(())
     })
     .map_err(retry)?;
-    ctx.result(json!({ "records": done, "fields": t.fields.len() }))
+    ctx.result(json!({
+        "records": done,
+        "fields": t.fields.len(),
+        "batches": batches,
+        "slowest_batch_ms": slowest.as_secs_f64() * 1000.0,
+        "batches_over_one_second": over_second,
+    }))
 }
 
 /// Rows set in one transaction by the page of trashed rows. A trashed row is rare, and has no paging index, so it is set by the work

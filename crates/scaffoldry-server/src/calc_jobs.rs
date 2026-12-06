@@ -188,6 +188,13 @@ fn walk(ctx: &JobCtx, app: &str, table: &str, total: i64, page: i64, parallel: b
         None if parallel => (new_ranges(ctx, app, table, total, page)?, 0),
         None => (vec![Range { after: None, to: None }], 0),
     };
+    // A range with no start begins right before the table's first row, so its first page does not read the rows of the tables before it.
+    if ranges.iter().any(|r| r.after.is_none()) {
+        let start = ctx.repository().id_before_table(app, table).map_err(retry)?;
+        for range in ranges.iter_mut().filter(|r| r.after.is_none()) {
+            range.after = start.clone();
+        }
+    }
     let repo = ctx.repository();
     let stop = std::sync::atomic::AtomicBool::new(false);
     let list = SearchList::new(SEARCH_LIST_ROWS);
