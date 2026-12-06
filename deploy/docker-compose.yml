@@ -19,8 +19,6 @@ services:
       - max_wal_size=8GB
       - -c
       - checkpoint_completion_target=0.9
-      - -c
-      - wal_compression=on
     shm_size: 1gb
     ports:
       - "127.0.0.1:5433:5432"

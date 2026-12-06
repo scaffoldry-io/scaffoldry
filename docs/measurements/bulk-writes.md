@@ -520,7 +520,9 @@ The CI run of the change above still failed two limits. Recalc's slowest batch w
 | `shared_buffers` | 128 MB | 2 GB, set by `POSTGRES_SHARED_BUFFERS` | Cache for a 7 GB table. Set it to about a quarter of the machine's memory. |
 | `max_wal_size` | 1 GB | 8 GB | A checkpoint every 9 to 15 s during a bulk job becomes one every minute or more. |
 | `checkpoint_completion_target` | 0.9 | 0.9 | Already the default since PostgreSQL 14. It is set so the choice is visible. |
-| `wal_compression` | off | on | Full-page images are most of a bulk job's log. |
+| `wal_compression` | off | off | Tried on and removed: see below. |
 | `shm_size` (container) | 64 MB | 1 GB | Room for parallel queries' shared memory. |
 
 The cost is more memory, up to 8 GB more disk for the log, and a longer recovery after a crash.
+
+With `wal_compression` on (CI run of 3b6a522), recalc improved: slowest batch 491.8 ms, a person's p95 54.4 ms (250.3 ms before). But every insert-heavy step got slower. Loading a 100,000-row file took 69 to 72 s against 36 to 61 s before. Import took 70.7 s against its limit of 60 s. The first retention run took 457.2 s against 218.9 s, with a slowest batch of 2,252.7 ms. Compressing every full-page image costs CPU on a 4-core runner. The next run keeps the other settings and turns compression off again, so one setting changes at a time.
