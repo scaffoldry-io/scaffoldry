@@ -508,3 +508,19 @@ The limit is 3,500 rows/s for the walks. Divided by 1.6 for a slower runner, con
 - No run at 1,000,000 rows was possible here (7.2 GB database, 8 GB free). The CI run of this commit is the test.
 
 Options not taken: asynchronous commit for the person's PATCH (a durability change for little gain), and a larger `max_wal_size` on the CI database or in deployment (an environment decision; it removes the frequent checkpoints, and is the next thing to try if the p95 limit fails on CI).
+
+### The database settings (approved 2026-12-06)
+
+The CI run of the change above still failed two limits. Recalc's slowest batch was 1,279.5 ms and a person's p95 during it was 250.3 ms. Recompute_flags had 34 batches of 1 s or more. A batch sized to take 250 ms that takes 1.7 s is waiting, not working. The CI database ran with the stock settings: 128 MB of cache and a checkpoint after every 1 GB of log.
+
+`deploy/docker-compose.yml` now starts PostgreSQL with these settings. CI and deployments both use that file, so the test measures what ships.
+
+| Setting | Stock | Now | Why |
+|---|---|---|---|
+| `shared_buffers` | 128 MB | 2 GB, set by `POSTGRES_SHARED_BUFFERS` | Cache for a 7 GB table. Set it to about a quarter of the machine's memory. |
+| `max_wal_size` | 1 GB | 8 GB | A checkpoint every 9 to 15 s during a bulk job becomes one every minute or more. |
+| `checkpoint_completion_target` | 0.9 | 0.9 | Already the default since PostgreSQL 14. It is set so the choice is visible. |
+| `wal_compression` | off | on | Full-page images are most of a bulk job's log. |
+| `shm_size` (container) | 64 MB | 1 GB | Room for parallel queries' shared memory. |
+
+The cost is more memory, up to 8 GB more disk for the log, and a longer recovery after a crash.
