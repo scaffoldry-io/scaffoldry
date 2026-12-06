@@ -343,3 +343,40 @@ pub fn long_search_list(c: &mut postgres::Client) {
 pub fn pending_rows(c: &mut postgres::Client) -> i64 {
     c.query_one("SELECT pending_tuples::bigint FROM pgstatginindex('idx_dataset_records_search')", &[]).expect("the pending list").get(0)
 }
+
+/// Bulk writes phase 4: records the `synchronous_commit` setting that each write to a record, to a job (by what it changed: `checkpoint`,
+/// `progress`, `beat`, `done`) and to an import (`checkpoint` or `other`) ran under. Install it before the work to be looked at, read it with `probed`.
+pub fn install_sync_probe(c: &mut postgres::Client) {
+    c.batch_execute(
+        "CREATE TABLE IF NOT EXISTS sync_probe (n BIGSERIAL PRIMARY KEY, what TEXT, setting TEXT);
+         CREATE OR REPLACE FUNCTION sync_probe_fn() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE w TEXT; BEGIN
+           IF TG_TABLE_NAME = 'jobs' THEN
+             w := 'job ' || CASE WHEN NEW.state IN ('done', 'failed', 'cancelled') AND OLD.state <> NEW.state THEN 'done'
+                                 WHEN NEW.checkpoint IS DISTINCT FROM OLD.checkpoint THEN 'checkpoint'
+                                 WHEN NEW.progress_done IS DISTINCT FROM OLD.progress_done THEN 'progress'
+                                 WHEN NEW.locked_until IS DISTINCT FROM OLD.locked_until THEN 'beat' ELSE 'other' END;
+           ELSIF TG_TABLE_NAME = 'app_imports' THEN
+             w := 'import ' || CASE WHEN NEW.checkpoint IS DISTINCT FROM OLD.checkpoint THEN 'checkpoint' ELSE 'other' END;
+           ELSE w := TG_TABLE_NAME || ' ' || TG_OP; END IF;
+           INSERT INTO sync_probe (what, setting) VALUES (w, current_setting('synchronous_commit')); RETURN NULL; END $$;
+         DROP TRIGGER IF EXISTS sync_probe_t ON dataset_records;
+         CREATE TRIGGER sync_probe_t AFTER INSERT OR UPDATE ON dataset_records FOR EACH ROW EXECUTE FUNCTION sync_probe_fn();
+         DROP TRIGGER IF EXISTS sync_probe_t ON jobs;
+         CREATE TRIGGER sync_probe_t AFTER UPDATE ON jobs FOR EACH ROW EXECUTE FUNCTION sync_probe_fn();
+         DROP TRIGGER IF EXISTS sync_probe_t ON app_imports;
+         CREATE TRIGGER sync_probe_t AFTER UPDATE ON app_imports FOR EACH ROW EXECUTE FUNCTION sync_probe_fn();
+         TRUNCATE sync_probe;",
+    )
+    .expect("install the probe");
+}
+
+/// The settings seen for writes named `what`, in order. See `install_sync_probe`.
+pub fn probed(c: &mut postgres::Client, what: &str) -> Vec<String> {
+    c.query("SELECT setting FROM sync_probe WHERE what = $1 ORDER BY n", &[&what]).unwrap().iter().map(|r| r.get(0)).collect()
+}
+
+/// Asserts that there is at least one write named `what` and that each ran with `setting`.
+pub fn assert_probed(c: &mut postgres::Client, what: &str, setting: &str) {
+    let seen = probed(c, what);
+    assert!(!seen.is_empty() && seen.iter().all(|s| s == setting), "{what}: wanted every write on {setting:?}, saw {} writes: {:?}", seen.len(), seen.iter().collect::<std::collections::BTreeSet<_>>());
+}

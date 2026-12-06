@@ -86,6 +86,7 @@ pub fn build_index(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
         let batch = repo
             .with_client(move |c| {
                 let mut tx = c.transaction()?;
+                crate::pace::async_commit(&mut tx)?;
                 let b = copy_batch(&mut tx, &slug, &table, &specs, from.as_ref(), size)?;
                 tx.commit()?;
                 Ok(b)
@@ -170,6 +171,7 @@ pub fn recompute_flags(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> 
             let page = repo
                 .with_client(move |c| {
                     let mut tx = c.transaction()?;
+                    crate::pace::async_commit(&mut tx)?;
                     let p = scaffoldry_data::records::reflag_page(&mut tx, &s, &t, &n, &k, from.as_ref().map(|(a, i)| (a.as_str(), i.as_str())), asked)?;
                     tx.commit()?;
                     Ok(p)
@@ -211,6 +213,7 @@ fn set_trashed(ctx: &JobCtx, slug: &str, table: &str, names: &[String], keep: &[
             .repository()
             .with_client(move |c| {
                 let mut tx = c.transaction()?;
+                crate::pace::async_commit(&mut tx)?;
                 let n = scaffoldry_data::records::reflag_trashed(&mut tx, &s, &t, &n, &k, TRASH_PAGE)?;
                 tx.commit()?;
                 Ok(n)

@@ -51,6 +51,7 @@ pub fn recalc_owners(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
         let batch: Vec<(String, String)> = repo
             .with_client(move |c| {
                 let mut tx = c.transaction()?;
+                crate::pace::async_commit(&mut tx)?;
                 // Whole owners at a time, so no owner is split between two batches.
                 let rows = tx.query(
                     "WITH page AS (SELECT DISTINCT from_record FROM record_links WHERE to_record = $1 AND ($2::text IS NULL OR from_record > $2) ORDER BY from_record LIMIT $3) \
@@ -205,6 +206,7 @@ fn walk(ctx: &JobCtx, app: &str, table: &str, total: i64, page: i64, parallel: b
                     let started = std::time::Instant::now();
                     let page_done = repo.with_client(move |c| {
                         let mut tx = c.transaction()?;
+                        crate::pace::async_commit(&mut tx)?;
                         let rows: Vec<PageRow> = tx
                             .query(
                                 "SELECT id, data, version FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL \
@@ -606,6 +608,7 @@ pub fn convert_relation_to_link(ctx: &JobCtx, payload: Value) -> Result<Value, J
         let (last, read, l, b) = repo
             .with_client(move |c| {
                 let mut tx = c.transaction()?;
+                crate::pace::async_commit(&mut tx)?;
                 let rows = tx.query(
                     "SELECT id, data FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL AND ($3::text IS NULL OR id > $3) \
                      ORDER BY id LIMIT $4 FOR UPDATE",
@@ -715,6 +718,7 @@ pub fn convert_select_options(ctx: &JobCtx, payload: Value) -> Result<Value, Job
             let (last, read, conv, blank) = repo
                 .with_client(move |c| {
                     let mut tx = c.transaction()?;
+                    crate::pace::async_commit(&mut tx)?;
                     let rows = tx.query(
                         "SELECT id, data, version FROM dataset_records                          WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL                            AND ($3::text IS NULL OR id > $3)                          ORDER BY id LIMIT $4 FOR UPDATE",
                         &[&a, &t, &from_id, &100i64],
@@ -866,6 +870,7 @@ pub fn recalc_volatile(ctx: &JobCtx, _payload: Value) -> Result<Value, JobError>
             let (last, read_count) = repo
                 .with_client(move |c| {
                     let mut tx = c.transaction()?;
+                    crate::pace::async_commit(&mut tx)?;
                     let rows = match from {
                         None => tx.query(
                             "SELECT id, data FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL ORDER BY id LIMIT $3 FOR UPDATE",

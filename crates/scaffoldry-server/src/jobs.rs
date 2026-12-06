@@ -1119,12 +1119,25 @@ impl JobCtx {
         &self.repo
     }
 
+    /// One write of the job's bookkeeping (lock, progress, checkpoint), committed without the disk wait. It is later than the batch it
+    /// follows, and the log is written in order, so a checkpoint on the disk means its batch is too, and one that is lost takes
+    /// nothing with it that the job cannot redo. If this waited for the disk, it would carry the batch's flush with it. The end of the
+    /// job (`done`, `failed`) does wait. `SET LOCAL` keeps the setting to this transaction.
+    fn write(&self, sql: &str, params: &[&(dyn postgres::types::ToSql + Sync)]) -> Result<(), JobError> {
+        let mut client = self.client.borrow_mut();
+        let mut tx = client.transaction()?;
+        crate::pace::async_commit(&mut tx)?;
+        tx.execute(sql, params)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Renews the lock when it is due. Every context call does this.
     fn beat(&self) -> Result<(), JobError> {
         if self.last_beat.get().elapsed() < self.heartbeat {
             return Ok(());
         }
-        self.client.borrow_mut().execute(
+        self.write(
             "UPDATE jobs SET locked_until = NOW() + make_interval(secs => $3) WHERE id = $1 AND locked_by = $2",
             &[&self.id, &self.worker, &self.lock_secs],
         )?;
@@ -1134,10 +1147,7 @@ impl JobCtx {
 
     pub fn progress(&self, done: i64, total: i64) -> Result<(), JobError> {
         self.beat()?;
-        self.client.borrow_mut().execute(
-            "UPDATE jobs SET progress_done = $2, progress_total = $3 WHERE id = $1",
-            &[&self.id, &done, &total],
-        )?;
+        self.write("UPDATE jobs SET progress_done = $2, progress_total = $3 WHERE id = $1", &[&self.id, &done, &total])?;
         Ok(())
     }
 
@@ -1145,9 +1155,7 @@ impl JobCtx {
     pub fn checkpoint(&self, value: Value) -> Result<(), JobError> {
         check_clean(&value).map_err(JobError::Permanent)?;
         self.beat()?;
-        self.client
-            .borrow_mut()
-            .execute("UPDATE jobs SET checkpoint = $2 WHERE id = $1", &[&self.id, &value])?;
+        self.write("UPDATE jobs SET checkpoint = $2 WHERE id = $1", &[&self.id, &value])?;
         *self.checkpoint.borrow_mut() = Some(value);
         Ok(())
     }

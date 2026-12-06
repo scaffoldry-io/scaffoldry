@@ -1082,6 +1082,7 @@ pub fn import_run(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
 
         let (batch_created, batch_updated, batch_rejected, batch_hits) = repo.with_client(move |c| {
             let mut tx = c.transaction()?;
+            crate::pace::async_commit(&mut tx)?;
             // The key the table declares (data layer phase 2b). It decides which row an upsert means.
             let declared_key = scaffoldry_data::keys::spec_for(&mut tx, &b_app_slug, &b_key_label)?;
             let mut created = 0;

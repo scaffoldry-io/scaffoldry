@@ -242,12 +242,29 @@ async fn changing_a_formula_on_a_big_table_returns_at_once_and_a_job_recalculate
     assert_eq!(page["structuredContent"]["field_progress"], json!({ "doubled": 63 }), "{page}");
     assert_eq!(page["structuredContent"]["records"][0]["data"]["doubled"], 2, "the old stored value is returned until the job reaches it");
 
+    db(common::install_sync_probe);
     let repo = repo();
     let runner = JobRunner::start(&repo, JOB_KINDS, fast()).unwrap();
     let job = wait_for_job(&repo, id);
     runner.stop();
     assert_eq!(job.state, "done", "{:?}", job.error);
     assert_eq!(wrong_rows(&w.slug, 3), 0, "every value matches the new formula");
+    // Bulk writes phase 4: the job's batches and its saves of progress commit without the disk wait. Its end, and a person's write, do not.
+    db(|c| {
+        common::assert_probed(c, "dataset_records UPDATE", "off");
+        common::assert_probed(c, "job checkpoint", "off");
+        common::assert_probed(c, "job progress", "off");
+        common::assert_probed(c, "job done", "on");
+        c.batch_execute("TRUNCATE sync_probe").unwrap();
+    });
+    let rid = format!("rec-{}-{:08}", w.slug, 77);
+    let version: i32 = {
+        let (slug, rid) = (w.slug.clone(), rid.clone());
+        db(move |c| c.query_one("SELECT version FROM dataset_records WHERE app_slug = $1 AND id = $2", &[&slug, &rid]).unwrap().get(0))
+    };
+    let (s, body) = send(&w.app, "PATCH", &format!("/api/v1/apps/{}/records/{rid}", w.slug), &w.token, Some(json!({ "data": { "_table_id": "t1", "score": 5 }, "version": version }))).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    db(|c| common::assert_probed(c, "dataset_records UPDATE", "on"));
     assert_eq!(calc_state(&w.slug, "doubled").as_deref(), Some("ready"));
     let page = tool_full(&w, &w.token, "list_records", json!({ "app_slug": w.slug, "table_id": "t1", "limit": 3 })).await;
     assert!(page["structuredContent"].get("field_states").is_none(), "nothing is calculating now: {page}");
@@ -431,6 +448,7 @@ async fn a_conversion_previews_flags_converts_with_history_and_can_be_undone() {
 
     // A change that loses data waits for a snapshot of the app (import-export phase 5). The snapshot job finishes the
     // approval, and the approval queues the conversion.
+    db(common::install_sync_probe);
     let files = std::env::temp_dir().join(format!("scaffoldry-recalc-snapshots-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&files).unwrap();
     std::env::set_var("SCAFFOLDRY_FILES_DIR", &files);
@@ -457,6 +475,11 @@ async fn a_conversion_previews_flags_converts_with_history_and_can_be_undone() {
     assert_eq!(job.state, "done", "{:?}", job.error);
     let batch = job.result.clone().unwrap()["batch_id"].as_str().unwrap().to_string();
     assert_eq!(calc_state(&w.slug, "code").as_deref(), Some("ready"));
+    db(|c| {
+        common::assert_probed(c, "dataset_records UPDATE", "off");
+        common::assert_probed(c, "job checkpoint", "off");
+        common::assert_probed(c, "job done", "on");
+    });
 
     let slug = w.slug.clone();
     let counts = db(move |c| {

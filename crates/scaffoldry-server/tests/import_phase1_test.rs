@@ -271,11 +271,19 @@ async fn test_run_writes_9970_records_import_history_and_rejected_file() {
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     let job_id = Uuid::parse_str(body["job_id"].as_str().unwrap()).unwrap();
 
+    db(common::install_sync_probe);
     let runner = JobRunner::start(repo, JOB_KINDS, fast()).unwrap();
     let job = wait_for_job(repo, job_id);
     runner.stop();
 
     assert_eq!(job.state, "done", "{:?}", job.error);
+    // Bulk writes phase 4: the batches and the saves of progress commit without the disk wait, and the end of the job does not.
+    db(|c| {
+        common::assert_probed(c, "dataset_records INSERT", "off");
+        common::assert_probed(c, "job checkpoint", "off");
+        common::assert_probed(c, "import checkpoint", "off");
+        common::assert_probed(c, "job done", "on");
+    });
     let result = job.result.unwrap();
     assert_eq!(result["created_count"], 9970);
     assert_eq!(result["rejected_count"], 30);

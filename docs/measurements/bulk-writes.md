@@ -541,18 +541,18 @@ An earlier look at the person's PATCH showed it waiting in `COMMIT` for the log 
 
 ### Bulk batches commit without waiting for the disk
 
-A batch of a bulk job can run `SET LOCAL synchronous_commit = off` (`pace::async_commit`, first statement of the transaction). Its commit returns at once and the database flushes the log a moment later, so it no longer queues in front of a person's commit. A person's own write is not changed. It keeps the default and waits for the disk. `SET LOCAL` ends with the transaction, so the shared connection pool is not affected.
+A batch of a bulk job runs `SET LOCAL synchronous_commit = off` (`pace::async_commit`, the first statement of its transaction). Its commit returns at once and the database writes the log to the disk a moment later, so the commit does not queue in front of a person's commit. The job's own saves (progress, checkpoint, lock renewal in `JobCtx`, and an import's checkpoint) do the same, each in its own short transaction. If they waited for the disk, they would carry the batch's wait with them, because one flush covers everything written before it.
 
-**What is lost in a crash.** The last few batches (up to about 0.6 s of log, three times `wal_writer_delay`) can be missing after a crash. The database is not damaged. A batch is safe to lose only when its own progress marker is written in the same transaction, because then the marker is lost with it and the job does the batch again.
+A person's own write is not changed. It keeps the default and waits for the disk. So does the end of a job (`done`, `failed`, `cancelled`) and its result. `SET LOCAL` ends with the transaction, so the shared connection pool is not affected.
 
-**Where it is on.** Only the two retention batches meet that rule today:
-- Aging into trash (pages of 100). The row's trash mark is the progress. A row not yet marked is found again by the next page.
-- Destroying (batches of 1,000). The batch marks its ids `done` in the same transaction.
+**Why it is safe.** The database writes its log in order, and after a crash it replays a prefix of it. A job saves its checkpoint after its batch has committed. So a checkpoint that is on the disk means its batch is on the disk, and a batch that is lost takes every later checkpoint with it. The job resumes from the last checkpoint it has and does the lost batches again. The batches are written to be repeated: a row that is already right is left as it is. The purge batches carry their marker in the same transaction (the row's trash mark, or the `done` flag of the notes), which is the same guarantee in a simpler form.
 
-A test proves both run with the setting `off` and that a person's create and PATCH through the API run with `on` (`retention_test.rs`, `a_retention_batch_commits_without_the_disk_wait_and_a_persons_write_keeps_it`).
+**What is lost in a crash.** The last fraction of a second of a job's work (up to about 0.6 s of log, three times `wal_writer_delay`). The database is not damaged, and no person's write is lost.
 
-**Where it is not on, and why.** The other jobs (`convert_field`, `recalc_field`, `build_index`, `recompute_flags`, `import_run`) write their checkpoint in a separate statement on the job's own connection, after the batch has committed. The setting was not applied there, because the rule above is not met as written. The log is written in order, so a checkpoint that reached the disk implies the batch before it did too, and the job would still resume correctly. That argument is for the owner to approve. The alternative is to write the checkpoint inside the batch's transaction, which changes how each job saves its progress.
+**Where it is on.** `convert_field` (both paths), `recalc_field` (the walk and the owners walk), `build_index`, `recompute_flags` (pages and trash pages), `import_run` and the two retention batches (aging into trash, destroying).
+
+**Tests.** A trigger records the setting each write ran under. A recalc, a convert and an import are checked: their record writes, checkpoints and progress ran with `off`, and the job's completion ran with `on` (`calc_recalc_test.rs`, `import_phase1_test.rs`). A person's PATCH through the API ran with `on`. The retention batches have their own test in `retention_test.rs`. `build_index` and `recompute_flags` have the same code and no probe test yet.
 
 **Retention report.** The retention result had no count of batches of 1 s or more, so the million test printed "0 batches of 1 s or more" beside a slowest batch of 2,252.7 ms. The run now counts them (`purge::Timing`), and a test checks the count.
 
-**Result.** Not yet measured at 300,000 rows or on CI. Retention already passes its limits, so this change was not expected to move the person's PATCH p95 on its own.
+**Result.** Not yet measured on CI at 1,000,000 rows. That run is the test of whether the person's PATCH p95 falls under 50 ms and the slow batches go.
