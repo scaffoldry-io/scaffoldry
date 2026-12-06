@@ -2,7 +2,7 @@
 //! label. Each commits one batch at a time and saves a checkpoint, so a stopped job resumes.
 
 use crate::jobs::{JobCtx, JobError};
-use crate::pace::{Pace, SearchList, SEARCH_LIST_ROWS};
+use crate::pace::{Batches, Pace, SearchList, SEARCH_LIST_ROWS};
 use crate::repository_index::copy_batch;
 use scaffoldry_engine::{AppManifest, FieldSpec};
 use serde_json::{json, Value};
@@ -77,9 +77,7 @@ pub fn build_index(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
     let total: i64 = repo.with_client(move |c| Ok(scaffoldry_data::records::count_live(c, &slug, &table)?)).map_err(retry)?;
     let (mut after, mut done) = resume_point(ctx);
     let mut pace = Pace::new(t.batch);
-    // The time of each page's transaction, from its first statement to its commit, as the walks report it. The time between two moves of
-    // the progress also holds the job's own saves, which are not a page.
-    let (mut batches, mut slowest, mut over_second) = (0u64, std::time::Duration::ZERO, 0u64);
+    let mut batches = Batches::default();
     loop {
         if ctx.cancelled()? {
             return Err(JobError::Cancelled);
@@ -97,9 +95,7 @@ pub fn build_index(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
             .map_err(retry)?;
         let took = started.elapsed();
         pace.took(batch.read as i64, took);
-        batches += 1;
-        slowest = slowest.max(took);
-        over_second += u64::from(took >= std::time::Duration::from_secs(1));
+        batches.record(took);
         done += batch.read as i64;
         if batch.last.is_some() {
             after = batch.last;
@@ -118,13 +114,9 @@ pub fn build_index(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
         Ok(())
     })
     .map_err(retry)?;
-    ctx.result(json!({
-        "records": done,
-        "fields": t.fields.len(),
-        "batches": batches,
-        "slowest_batch_ms": slowest.as_secs_f64() * 1000.0,
-        "batches_over_one_second": over_second,
-    }))
+    let mut result = json!({ "records": done, "fields": t.fields.len() });
+    merge(&mut result, batches.report());
+    ctx.result(result)
 }
 
 /// Rows set in one transaction by the page of trashed rows. A trashed row is rare, and has no paging index, so it is set by the work
@@ -150,7 +142,7 @@ pub fn recompute_flags(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> 
     let repo = ctx.repository();
     let (mut after, mut done) = resume_point(ctx);
     let (mut passes, mut changed_all) = (0i64, 0i64);
-    let (mut pace, list) = (Pace::new(size), SearchList::new(SEARCH_LIST_ROWS));
+    let (mut pace, list, mut batches) = (Pace::new(size), SearchList::new(SEARCH_LIST_ROWS), Batches::default());
     let resumed_at = ctx.load_checkpoint().and_then(|cp| cp.get("wanted").and_then(Value::as_i64));
     loop {
         let (wanted, finished) = repo.flag_counts(&slug, &table).map_err(retry)?;
@@ -174,7 +166,7 @@ pub fn recompute_flags(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> 
             let (slug, table) = (slug.clone(), table.clone());
             repo.with_client(move |c| Ok(scaffoldry_data::records::count_live(c, &slug, &table)?)).map_err(retry)?
         };
-        changed_all += set_trashed(ctx, &slug, &table, &names, &keep)?;
+        changed_all += set_trashed(ctx, &slug, &table, &names, &keep, &mut batches)?;
         loop {
             if ctx.cancelled()? {
                 return Err(JobError::Cancelled);
@@ -190,7 +182,9 @@ pub fn recompute_flags(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> 
                     Ok(p)
                 })
                 .map_err(retry)?;
-            pace.took(page.read, started.elapsed());
+            let took = started.elapsed();
+            pace.took(page.read, took);
+            batches.record(took);
             list.settle(repo, page.changed);
             done += page.read;
             changed_all += page.changed;
@@ -205,23 +199,26 @@ pub fn recompute_flags(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> 
                 break;
             }
         }
-        changed_all += set_trashed(ctx, &slug, &table, &names, &keep)?;
+        changed_all += set_trashed(ctx, &slug, &table, &names, &keep, &mut batches)?;
         passes += 1;
         // Caught up to the number read at the top. A change that came in meanwhile leaves the table stale, and the loop goes round.
         repo.flags_settled(&slug, &table, wanted).map_err(retry)?;
         (after, done) = (None, 0);
     }
-    ctx.result(json!({ "passes": passes, "records": done, "raised": changed_all }))
+    let mut result = json!({ "passes": passes, "records": done, "raised": changed_all });
+    merge(&mut result, batches.report());
+    ctx.result(result)
 }
 
 /// Sets the flag of the rows in trash that do not hold the right one, a page at a time.
-fn set_trashed(ctx: &JobCtx, slug: &str, table: &str, names: &[String], keep: &[String]) -> Result<i64, JobError> {
+fn set_trashed(ctx: &JobCtx, slug: &str, table: &str, names: &[String], keep: &[String], batches: &mut Batches) -> Result<i64, JobError> {
     let mut changed = 0;
     loop {
         if ctx.cancelled()? {
             return Err(JobError::Cancelled);
         }
         let (s, t, n, k) = (slug.to_string(), table.to_string(), names.to_vec(), keep.to_vec());
+        let started = std::time::Instant::now();
         let n = ctx
             .repository()
             .with_client(move |c| {
@@ -232,6 +229,7 @@ fn set_trashed(ctx: &JobCtx, slug: &str, table: &str, names: &[String], keep: &[
                 Ok(n)
             })
             .map_err(retry)?;
+        batches.record(started.elapsed());
         changed += n;
         if n == 0 {
             return Ok(changed);
@@ -246,4 +244,11 @@ pub fn build_anchors(ctx: &JobCtx, payload: Value) -> Result<Value, JobError> {
     let total = repo.build_anchors(spec.view_id, &spec.hash(), &spec.query()).map_err(retry)?;
     ctx.progress(total, total)?;
     ctx.result(json!({ "rows": total, "anchors": total / crate::repository_index::ANCHOR_STEP as i64 + 1 }))
+}
+
+/// Adds the fields of `extra` to the object `into`.
+fn merge(into: &mut Value, extra: Value) {
+    if let (Some(into), Value::Object(extra)) = (into.as_object_mut(), extra) {
+        into.extend(extra);
+    }
 }

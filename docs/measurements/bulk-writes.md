@@ -627,5 +627,24 @@ The walk now asks for the largest id before the table's first row (`records::id_
 
 The index build's batches were timed by the test from two moves of the job's progress. That time also holds the job's own saves (the lock, the progress and the checkpoint), which are not a page. The walks already report the time of each page's transaction, from its first statement to its commit, and the test reads that. The index build now does the same: its result carries `batches`, `slowest_batch_ms` and `batches_over_one_second`. The million test prints the old measure beside it, so both are on the record. The recalc leg prints the index build's waits too.
 
+**Result on CI (head 13a9f02).** The walk's start fixed the restart.
+
+| Operation | Limit | b46a998 | 13a9f02 |
+|---|---|---|---|
+| `convert_field`, 1,000,000 rows | under 300 s | 226.9 s | 142.9 s, 6,996 rows/s. Slowest batch 522.7 ms. Passes. |
+| `convert_field` after a restart, slowest batch | under 1,000 ms | 1,088.6 ms | 38.2 ms. The whole run took 0.9 s, from 3.5 s. Passes. |
+| `build_index`, slowest page | under 1,000 ms | 1,207.8 ms (between two moves of the progress) | 631.7 ms. The slowest time between two moves of the progress was 603.7 ms. Passes. |
+| `recalc_field`, slowest batch | under 1,000 ms | 835.6 ms | 811.8 ms. Passes. |
+| `purge_expired`, first run, slowest batch | under 1,000 ms | 723.7 ms | 899.1 ms. Passes. |
+| `recompute_flags`, slowest batch | under 1,000 ms | 804.7 ms | 1,309.5 ms between two moves of the progress. Fails. See below. |
+| `import_run`, 100,000 rows | under 60 s | 51.0 s | 60.3 s. Fails. Each seed file took 52 to 60 s on this runner. |
+| `recalc_field`, a person's PATCH p95 | 50 ms | 92.3 ms | 121.4 ms. Fails. |
+
+The first table's conversion was faster too. Its second range began with no start as well, but its ids come first, so the cost was smaller. The rest of the time saved is the runner.
+
+### The flag job reports the time of each page
+
+The flag job's slowest "batch" at 13a9f02 was 1,309.5 ms, measured between two moves of its progress. None of its page transactions was a second long. The longest transaction, 1,178 ms, was the emptying of the search list, waiting on `Lock:page` while the database emptied the same list. That runs between two pages and holds no lock of a row. The flag job now reports the time of each page's transaction, its pages of the trash included, as the walks and the index build do (`pace::Batches`). The million test prints the time between two moves of the progress beside it.
+
 **Result.** Not yet measured on CI at 1,000,000 rows.
 

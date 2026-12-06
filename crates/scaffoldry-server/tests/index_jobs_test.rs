@@ -439,6 +439,14 @@ async fn the_flag_job_writes_smaller_pages_when_the_rows_are_slow() {
     assert_eq!(sizes.iter().sum::<i64>(), 3_000, "every row was set once: {sizes:?}");
     assert_eq!(sizes[0], 250, "the first page is a quarter of the size the job was given, 1,000: {sizes:?}");
     assert!(sizes[1] < 250 && sizes[2] <= 150, "a slow page makes the next ones smaller: {sizes:?}");
+    // The job reports the time of each page's transaction, as the walks do. The time between two moves of the progress also holds the
+    // emptying of the search list and the job's own saves, which hold no lock of a row.
+    let result = job.result.expect("a result");
+    assert!(result["batches"].as_u64().unwrap_or(0) >= sizes.len() as u64, "a batch for each page, and each page of the trash: {result}");
+    let slowest = result["slowest_batch_ms"].as_f64().expect("the slowest batch");
+    assert!(slowest >= *sizes.iter().max().unwrap() as f64, "the slowest page took at least a millisecond a row: {result}");
+    let over = result["batches_over_one_second"].as_u64().expect("the count of pages of a second or more");
+    assert_eq!(over > 0, slowest >= 1_000.0, "the count agrees with the slowest page: {result}");
 }
 
 // 7. Bulk writes phase 4: the flag job empties the search index's pending list itself, between its pages. The database is told to

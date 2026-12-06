@@ -63,6 +63,33 @@ impl Pace {
     }
 }
 
+/// The batches of a job, each timed from its first statement to its commit: the length of time it holds the locks of its rows. The time
+/// between two moves of a job's progress also holds the emptying of the search list and the job's own saves, which hold no such lock.
+#[derive(Default)]
+pub struct Batches {
+    count: u64,
+    slowest: Duration,
+    over_second: u64,
+}
+
+impl Batches {
+    /// Records one batch that took `took`.
+    pub fn record(&mut self, took: Duration) {
+        self.count += 1;
+        self.slowest = self.slowest.max(took);
+        self.over_second += u64::from(took >= Duration::from_secs(1));
+    }
+
+    /// The fields a job's result carries, as the walks report them.
+    pub fn report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "batches": self.count,
+            "slowest_batch_ms": self.slowest.as_secs_f64() * 1000.0,
+            "batches_over_one_second": self.over_second,
+        })
+    }
+}
+
 /// Counts the rows a job has written since the search list was last emptied, for every worker of the job.
 pub struct SearchList {
     every: i64,
