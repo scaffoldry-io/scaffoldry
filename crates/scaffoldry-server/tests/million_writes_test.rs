@@ -50,6 +50,8 @@
 mod common;
 #[path = "common/million.rs"]
 mod million;
+#[path = "common/waits.rs"]
+mod waits;
 
 use axum::http::StatusCode;
 use axum::Router;
@@ -175,6 +177,8 @@ struct Seen {
     result: Option<Value>,
     /// Statements the watch itself ran, each a transaction and each at least one scan, taken off the counters.
     probes: i64,
+    /// What the database's backends were doing while the job ran, sampled from outside (see `waits`).
+    sampled: Option<waits::Sampled>,
 }
 
 struct Watch {
@@ -189,7 +193,7 @@ impl Watch {
         let flag = done.clone();
         let handle = std::thread::spawn(move || {
             let mut c = postgres::Client::connect(&url, postgres::NoTls).expect("database");
-            let mut seen = Seen { intervals: Vec::new(), state: String::new(), attempts: 0, result: None, probes: 0 };
+            let mut seen = Seen { intervals: Vec::new(), state: String::new(), attempts: 0, result: None, probes: 0, sampled: None };
             let (mut last, mut at) = (None, Instant::now());
             loop {
                 let row = c.query_one("SELECT state, progress_done, attempts, result FROM jobs WHERE id = $1", &[&job]).expect("the job");
@@ -560,6 +564,7 @@ impl World {
         Fut: std::future::Future<Output = ()>,
     {
         let before = settled_stats(false);
+        let sampler = waits::Sampler::start(&db_url());
         let started = Instant::now();
         let runner = JobRunner::start(&self.state.repository, JOB_KINDS, JobConfig { state: Some(JobState(self.state.clone())), ..fast() }).expect("the runner");
         let watch = Watch::start(job, progress);
@@ -570,10 +575,12 @@ impl World {
         }
         let total = started.elapsed();
         runner.stop();
-        let seen = watch.join();
+        let sampled = sampler.finish();
+        let mut seen = watch.join();
         let mut stats = settled_stats(true).minus(&before);
         // The watch's own statements are transactions and scans too.
-        stats.commits -= seen.probes;
+        stats.commits -= seen.probes + sampled.queries;
+        seen.sampled = Some(sampled);
         stats.scans -= seen.probes;
         assert_eq!(seen.state, "done", "{name}: {:?}", get_job(&self.state.repository, job).unwrap().map(|j| j.error));
         // Without its first interval, which holds the start of the job: its claim, and what it reads or plans before its first batch.
@@ -841,9 +848,9 @@ async fn million_writes_recalc() {
     // Spread across the time the job takes: one update in about 1.2 s for as long as the job runs, and at least 200 in all, so the
     // 95th percentile is taken over the whole job and not over its first minutes.
     let pace = Duration::from_millis(1_200);
-    let mut during: Vec<(Duration, bool)> = Vec::new();
+    let mut during: Vec<(Duration, bool, Instant)> = Vec::new();
     let (app, token) = (w.app.clone(), w.token.clone());
-    let (op, _) = w
+    let (op, seen) = w
         .run("recalc_field: formula rewritten", ROWS, job, None, |finished| {
             let (during, person, bump, version) = (&mut during, &mut person, &mut bump, &mut version);
             let base = base.clone();
@@ -858,7 +865,7 @@ async fn million_writes_recalc() {
                     let body = update(person, bump, version);
                     let started = Instant::now();
                     let (s, v) = send(&app, "PATCH", &base, &token, Some(body)).await;
-                    during.push((started.elapsed(), running));
+                    during.push((started.elapsed(), running, started));
                     assert_eq!(s, StatusCode::OK, "{v}");
                     if running {
                         tokio::time::sleep(pace).await;
@@ -867,6 +874,15 @@ async fn million_writes_recalc() {
             }
         })
         .await;
+    // The report of what the database waited on comes out first, whether the limits hold or not.
+    {
+        let sampled = seen.sampled.as_ref().expect("the sampler ran");
+        let patches: Vec<(Instant, Duration)> = during.iter().filter(|(_, running, _)| *running).map(|(d, _, at)| (*at, *d)).collect();
+        println!("\nmillion_writes_recalc: diagnostics. Samples of pg_stat_activity every 10 ms on a connection of its own. They change nothing and are not a limit.");
+        sampled.overall("million_writes_recalc");
+        sampled.patches("million_writes_recalc", &patches, PERSON_P95_MAX);
+        sampled.job_transactions("million_writes_recalc", BATCH_MAX);
+    }
     let done = op.rows;
     assert_eq!(op.attempts, Some(1), "the job ran once");
     assert!(done > 0, "the job passed some rows");
@@ -878,8 +894,8 @@ async fn million_writes_recalc() {
         ROWS - done - (1 - passed_person_row),
         "every row it passed holds the new formula's value, and the rows it did not reach hold the old"
     );
-    let all: Vec<Duration> = during.iter().map(|(d, _)| *d).collect();
-    let live: Vec<Duration> = during.iter().filter(|(_, running)| *running).map(|(d, _)| *d).collect();
+    let all: Vec<Duration> = during.iter().map(|(d, _, _)| *d).collect();
+    let live: Vec<Duration> = during.iter().filter(|(_, running, _)| *running).map(|(d, _, _)| *d).collect();
     assert!(!live.is_empty(), "at least one update ran while the job did");
     // The limits: a million rows in under five minutes at 3,500 rows a second or more, in batches of under a second, and a person's
     // update stays inside 50 ms at the 95th percentile while the job runs.
@@ -962,6 +978,12 @@ async fn million_writes_flags_import() {
     ));
     let job = w.job_of("recompute_flags", "t1");
     let (op, seen) = w.just_run("recompute_flags: raise the flag on every row", ROWS, job, None).await;
+    {
+        let sampled = seen.sampled.as_ref().expect("the sampler ran");
+        println!("\nmillion_writes_flags_import: diagnostics. Samples of pg_stat_activity every 10 ms on a connection of its own. They change nothing and are not a limit.");
+        sampled.overall("recompute_flags");
+        sampled.job_transactions("recompute_flags", BATCH_MAX);
+    }
     assert_eq!(seen.result.as_ref().unwrap()["raised"], ROWS, "every row is raised once");
     assert_eq!(op.attempts, Some(1), "the job ran once");
     assert_eq!(op.stats.table("dataset_records").1, ROWS, "every row is updated exactly once");
