@@ -689,3 +689,22 @@ async fn the_overview_counts_match_the_findings_and_a_deleted_app_takes_them_wit
     let left: i64 = db(move |c| c.query_one("SELECT count(*) FROM content_findings WHERE app_slug = $1", &[&slug]).unwrap().get(0));
     assert_eq!(left, 0, "the findings went with the app");
 }
+
+// 6. A scan's page is read in the order of the index on (created_at, id). The column it returns as text must not take the place of
+// the column in ORDER BY, or every page sorts every row of the table as text. At a million rows that page took most of the time of
+// the jobs beside it (CI, bulk writes phase 4).
+#[test]
+fn a_scan_page_is_ordered_by_the_column_and_not_by_its_text() {
+    let _db = common::TestDb::new();
+    let _repo = repo();
+    let plan = db(|c| {
+        let (after, id, limit) = (Some("2026-01-01 00:00:00+00".to_string()), Some("rec_a".to_string()), 500i64);
+        c.query(&format!("EXPLAIN (VERBOSE) {}", scaffoldry_server::content_scan::SCAN_PAGE), &[&"app", &"t1", &after, &id, &limit])
+            .unwrap()
+            .iter()
+            .map(|r| r.get::<_, String>(0))
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    assert!(!plan.contains("::text, dataset_records.id") && !plan.lines().any(|l| l.contains("Sort Key") && l.contains("::text")), "the page sorts by the text of created_at:\n{plan}");
+}

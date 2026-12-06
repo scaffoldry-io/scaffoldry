@@ -233,6 +233,11 @@ pub fn begin(repo: &PostgresRepository, plan: &Plan) -> Result<(), RepositoryErr
     })
 }
 
+/// One page of a scan, after the cursor `(created_at, id)`. The text of `created_at` has a name of its own, or ORDER BY would sort by
+/// it instead of by the column, and every page would sort the whole table. Public so a test can read its plan.
+pub const SCAN_PAGE: &str = "SELECT id, data, created_at::text AS created_at_text FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL \
+     AND ($3::text IS NULL OR (created_at, id) > ($3::text::timestamptz, $4::text)) ORDER BY created_at, id LIMIT $5";
+
 /// Reads one batch after the cursor and counts it. With a job id, the job's checkpoint is saved in the same transaction.
 pub fn scan_batch(repo: &PostgresRepository, plan: &Plan, after: Option<&str>, limit: i64, job: Option<Uuid>) -> Result<Batch, RepositoryError> {
     let (app, table, after, plan) = (plan.scope.app_slug.clone(), plan.scope.table_id.clone(), after.map(str::to_string), plan.clone());
@@ -242,11 +247,7 @@ pub fn scan_batch(repo: &PostgresRepository, plan: &Plan, after: Option<&str>, l
             Some((at, id)) => (Some(at.to_string()), Some(id.to_string())),
             None => (None, None),
         };
-        let rows = tx.query(
-            "SELECT id, data, created_at::text FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL \
-             AND ($3::text IS NULL OR (created_at, id) > ($3::text::timestamptz, $4::text)) ORDER BY created_at, id LIMIT $5",
-            &[&app, &table, &from_at, &from_id, &limit],
-        )?;
+        let rows = tx.query(SCAN_PAGE, &[&app, &table, &from_at, &from_id, &limit])?;
         // (field, detector id, category) -> counts. Expected: (field, category) -> matches.
         let mut found: BTreeMap<(String, String, String), Counted> = BTreeMap::new();
         let mut expected: BTreeMap<(String, String), i64> = BTreeMap::new();
