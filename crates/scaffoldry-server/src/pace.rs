@@ -93,6 +93,14 @@ impl SearchList {
     }
 }
 
+/// Call first in the transaction of a bulk job's batch. The batch commits without waiting for the disk to confirm its write, so its
+/// commit does not queue behind a person's commit for the log. Use it only where the batch's own marker is written in the same
+/// transaction: a crash that loses the batch then loses the marker too, and the job does the batch again. `SET LOCAL` ends with the
+/// transaction, so the pooled connection goes back to the requests with the default.
+pub fn async_commit(tx: &mut postgres::Transaction<'_>) -> Result<(), postgres::Error> {
+    tx.batch_execute("SET LOCAL synchronous_commit = off")
+}
+
 impl PostgresRepository {
     /// Empties the pending list of the GIN index on `search`: its entries go into the index itself, and no write waits for it again until
     /// the list has grown once more.

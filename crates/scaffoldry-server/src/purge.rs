@@ -374,6 +374,33 @@ pub fn run(repo: &PostgresRepository, max_batches: Option<usize>) -> Result<Valu
     run_with(repo, max_batches, &mut |_, _| Ok(()))
 }
 
+/// How long the batches of a run took: how many, the longest, and how many took a second or more (the limit on a batch).
+#[derive(Default)]
+pub struct Timing {
+    batches: i64,
+    slowest: std::time::Duration,
+    over_second: i64,
+}
+
+impl Timing {
+    pub fn record(&mut self, took: std::time::Duration) {
+        self.batches += 1;
+        self.slowest = self.slowest.max(took);
+        self.over_second += i64::from(took >= std::time::Duration::from_secs(1));
+    }
+
+    pub fn report(&self) -> Value {
+        json!({ "batches": self.batches, "slowest_batch_ms": self.slowest.as_secs_f64() * 1000.0, "batches_over_one_second": self.over_second })
+    }
+
+    fn result(&self, finished: &[Value], stopped: bool) -> Value {
+        let mut r = self.report();
+        r["finished"] = json!(finished);
+        r["stopped"] = json!(stopped);
+        r
+    }
+}
+
 /// Rows aged into trash in one transaction. A row is about 2 ms of work, so a page is about a quarter of a second.
 pub const AGE_BATCH: i64 = 100;
 
@@ -385,7 +412,7 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
     let mut budget = max_batches;
     let mut finished = Vec::new();
     // How long the longest batch's transaction took, and how many ran, for the job's result.
-    let (mut slowest, mut batches) = (std::time::Duration::ZERO, 0i64);
+    let mut timing = Timing::default();
     for (slug, policy) in apps {
         let open: Option<(Uuid, Value)> = repo
             .with_client({
@@ -432,13 +459,14 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
             let ctx = crate::repository::WriteCtx::new(ACTOR, crate::repository::ActorKind::System);
             loop {
                 if budget == Some(0) {
-                    return Ok(json!({ "finished": finished, "stopped": true, "batches": batches, "slowest_batch_ms": slowest.as_secs_f64() * 1000.0 }));
+                    return Ok(timing.result(&finished, true));
                 }
                 let (s, ctx) = (slug.clone(), ctx.clone());
                 let started = std::time::Instant::now();
                 let moved = repo
                     .with_client(move |c| {
                         let mut tx = c.transaction()?;
+                        crate::pace::async_commit(&mut tx)?;
                         let ids: Vec<String> = tx
                             .query(
                                 "SELECT id FROM dataset_records WHERE app_slug = $1 AND deleted_at IS NULL AND created_at < NOW() - make_interval(days => $2) LIMIT $3",
@@ -461,8 +489,7 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
                 if moved == 0 {
                     break;
                 }
-                slowest = slowest.max(started.elapsed());
-                batches += 1;
+                timing.record(started.elapsed());
                 done += moved;
                 tick(done, total)?;
                 if let Some(b) = budget.as_mut() {
@@ -473,7 +500,7 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
         // Destroy in batches. Each batch is its own transaction and marks its ids done in it.
         loop {
             if budget == Some(0) {
-                return Ok(json!({ "finished": finished, "stopped": true, "batches": batches, "slowest_batch_ms": slowest.as_secs_f64() * 1000.0 }));
+                return Ok(timing.result(&finished, true));
             }
             let s = slug.clone();
             let started = std::time::Instant::now();
@@ -484,6 +511,7 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
                         return Ok(false);
                     }
                     let mut tx = c.transaction()?;
+                    crate::pace::async_commit(&mut tx)?;
                     let gone = destroy(&mut tx, &s, &ids)?;
                     tx.execute("UPDATE purge_pending SET done = TRUE WHERE run_id = $1 AND record_id = ANY($2)", &[&run_id, &gone])?;
                     // A hold placed during the run kept some: they leave the run, so the certificate names only what went.
@@ -503,8 +531,7 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
             if !more {
                 break;
             }
-            slowest = slowest.max(started.elapsed());
-            batches += 1;
+            timing.record(started.elapsed());
             done += BATCH;
             tick(done.min(total), total)?;
             if let Some(b) = budget.as_mut() {
@@ -530,7 +557,7 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
         .map_err(|e| e.to_string())?;
         finished.push(json!({ "app_slug": slug, "counts": counts }));
     }
-    Ok(json!({ "finished": finished, "stopped": false, "batches": batches, "slowest_batch_ms": slowest.as_secs_f64() * 1000.0 }))
+    Ok(timing.result(&finished, false))
 }
 
 /// The nightly job.

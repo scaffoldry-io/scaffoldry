@@ -474,3 +474,65 @@ async fn retired_values_are_stripped_after_keep_retired_days_and_not_before() {
     assert_eq!(left, vec!["new_note"], "a stripped field can no longer be restored, so it leaves the list");
     assert_eq!(certificates(&w).last().unwrap()["counts"]["fields"], 1);
 }
+
+// 8c. Bulk writes phase 4: a batch of the retention run commits without waiting for the disk to confirm the write (`SET LOCAL
+// synchronous_commit = off`). The batch's own marker is in its transaction (the row's trash mark, or the `done` flag of its notes), so a
+// crash that loses the batch loses the marker with it and the run does the batch again. A person's write keeps the full wait.
+// A trigger records the setting that each write ran under.
+#[tokio::test]
+async fn a_retention_batch_commits_without_the_disk_wait_and_a_persons_write_keeps_it() {
+    let w = world().await;
+    let (s, b) = set_class_policy(&w, json!({ "keep_trash_days": 365, "max_record_age_days": 30, "on_expiry": "trash" })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    w.db.run(|c| {
+        c.batch_execute(
+            "CREATE TABLE sync_probe (n BIGSERIAL PRIMARY KEY, op TEXT, setting TEXT);
+             CREATE FUNCTION sync_probe_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               INSERT INTO sync_probe (op, setting) VALUES (TG_OP || ' ' || COALESCE(NEW.id, OLD.id), current_setting('synchronous_commit')); RETURN NULL; END $$;
+             CREATE TRIGGER sync_probe_t AFTER INSERT OR UPDATE OR DELETE ON dataset_records FOR EACH ROW EXECUTE FUNCTION sync_probe_fn();",
+        )
+        .unwrap();
+    });
+    let slug = w.slug.clone();
+    w.db.run(move |c| {
+        c.execute(
+            "INSERT INTO dataset_records (id, app_slug, data, ceds_mapping, is_ferpa_sensitive, table_id, created_at) \
+             VALUES ('aged-1', $1, '{\"_table_id\":\"cases\",\"title\":\"A\"}', '{}', false, 'cases', NOW() - interval '100 days')",
+            &[&slug],
+        )
+        .unwrap();
+    });
+    trashed(&w, "old", 3, 400);
+    let state = w.state.clone();
+    tokio::task::spawn_blocking(move || scaffoldry_server::purge::run(&state.repository, None)).await.unwrap().expect("the run");
+    let seen = |w: &World, like: &str| -> Vec<String> {
+        let like = like.to_string();
+        w.db.run(move |c| c.query("SELECT setting FROM sync_probe WHERE op LIKE $1 ORDER BY n", &[&like]).unwrap().iter().map(|r| r.get(0)).collect())
+    };
+    let aged = seen(&w, "UPDATE aged-%");
+    let destroyed = seen(&w, "DELETE old-%");
+    assert!(!aged.is_empty() && aged.iter().all(|s| s == "off"), "the aging batch ran with {aged:?}");
+    assert_eq!(destroyed.len(), 3, "{destroyed:?}");
+    assert!(destroyed.iter().all(|s| s == "off"), "the destroying batch ran with {destroyed:?}");
+    // A person's write through the API.
+    let base = format!("/api/v1/apps/{}", w.slug);
+    let (_, r) = rest(&w.app, "POST", &format!("{base}/records"), &w.owner, Some(json!({ "data": { "_table_id": "cases", "title": "Mine" } }))).await;
+    let id = r["id"].as_str().expect("a record").to_string();
+    let (s, b) = rest(&w.app, "PATCH", &format!("{base}/records/{id}"), &w.owner, Some(json!({ "data": { "title": "Edited" }, "version": 1 }))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let mine = seen(&w, &format!("%{id}"));
+    assert!(mine.len() >= 2 && mine.iter().all(|s| s == "on"), "a person's writes ran with {mine:?}");
+}
+
+// 8d. The retention report counts the batches of a second or more. It printed 0 beside a slowest batch of 2,252.7 ms.
+#[test]
+fn the_report_counts_the_batches_that_took_a_second_or_more() {
+    let mut t = scaffoldry_server::purge::Timing::default();
+    for ms in [400, 999, 1_000, 2_252] {
+        t.record(Duration::from_millis(ms));
+    }
+    let report = t.report();
+    assert_eq!(report["batches"], 4);
+    assert_eq!(report["batches_over_one_second"], 2, "{report}");
+    assert_eq!(report["slowest_batch_ms"], 2252.0, "{report}");
+}

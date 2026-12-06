@@ -526,3 +526,33 @@ The CI run of the change above still failed two limits. Recalc's slowest batch w
 The cost is more memory, up to 8 GB more disk for the log, and a longer recovery after a crash.
 
 With `wal_compression` on (CI run of 3b6a522), recalc improved: slowest batch 491.8 ms, a person's p95 54.4 ms (250.3 ms before). But every insert-heavy step got slower. Loading a 100,000-row file took 69 to 72 s against 36 to 61 s before. Import took 70.7 s against its limit of 60 s. The first retention run took 457.2 s against 218.9 s, with a slowest batch of 2,252.7 ms. Compressing every full-page image costs CPU on a 4-core runner. The next run keeps the other settings and turns compression off again, so one setting changes at a time.
+
+### CI at 1,000,000 rows after the database settings (head 18b876d)
+
+| Operation | Limit | Result |
+|---|---|---|
+| `recalc_field`, a person's PATCH p95 during the job | 50 ms | 56.7 ms (28.6 ms alone on this runner). Fails. |
+| `recalc_field`, slowest batch | under 1,000 ms | 677 ms. Passes. |
+| `convert_field`, slowest batch | under 1,000 ms | 1,137.7 ms. One batch over. |
+| `recompute_flags`, slowest batch | under 1,000 ms | 1,532 ms. Four batches over. |
+| Import and retention | their limits | Pass. |
+
+An earlier look at the person's PATCH showed it waiting in `COMMIT` for the log to reach the disk (`IO:WALSync`, `LWLock:WALWrite`). A job's batch commits and waits for the same disk flush, and the two queue together.
+
+### Bulk batches commit without waiting for the disk
+
+A batch of a bulk job can run `SET LOCAL synchronous_commit = off` (`pace::async_commit`, first statement of the transaction). Its commit returns at once and the database flushes the log a moment later, so it no longer queues in front of a person's commit. A person's own write is not changed. It keeps the default and waits for the disk. `SET LOCAL` ends with the transaction, so the shared connection pool is not affected.
+
+**What is lost in a crash.** The last few batches (up to about 0.6 s of log, three times `wal_writer_delay`) can be missing after a crash. The database is not damaged. A batch is safe to lose only when its own progress marker is written in the same transaction, because then the marker is lost with it and the job does the batch again.
+
+**Where it is on.** Only the two retention batches meet that rule today:
+- Aging into trash (pages of 100). The row's trash mark is the progress. A row not yet marked is found again by the next page.
+- Destroying (batches of 1,000). The batch marks its ids `done` in the same transaction.
+
+A test proves both run with the setting `off` and that a person's create and PATCH through the API run with `on` (`retention_test.rs`, `a_retention_batch_commits_without_the_disk_wait_and_a_persons_write_keeps_it`).
+
+**Where it is not on, and why.** The other jobs (`convert_field`, `recalc_field`, `build_index`, `recompute_flags`, `import_run`) write their checkpoint in a separate statement on the job's own connection, after the batch has committed. The setting was not applied there, because the rule above is not met as written. The log is written in order, so a checkpoint that reached the disk implies the batch before it did too, and the job would still resume correctly. That argument is for the owner to approve. The alternative is to write the checkpoint inside the batch's transaction, which changes how each job saves its progress.
+
+**Retention report.** The retention result had no count of batches of 1 s or more, so the million test printed "0 batches of 1 s or more" beside a slowest batch of 2,252.7 ms. The run now counts them (`purge::Timing`), and a test checks the count.
+
+**Result.** Not yet measured at 300,000 rows or on CI. Retention already passes its limits, so this change was not expected to move the person's PATCH p95 on its own.

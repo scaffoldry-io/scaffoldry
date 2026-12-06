@@ -141,7 +141,10 @@ What remains:
 - **The four legs at 1,000,000 rows have not run.** The session's disk could not hold a 7.2 GB database. Run each leg on a machine with 20 GB free, and read the CI time of each against the 37 minute budget.
 - **Batches of 1 s or more: root cause found, fix in, not yet shown on CI.** CI at 1,000,000 rows showed slowest batches of 1.9 to 2.5 s. The cause is the GIN pending list emptying inside a page's transaction. The jobs now empty it between pages (`pace.rs`, every 4,000 rows) and size batches by time (250 ms target, shrink only). At 300,000 rows no batch took 1 s, and the slowest fell from 936 to 380 ms on convert. The CI run is the test.
 - **A person's PATCH during a job: p95 limit of 50 ms not shown.** CI measured 252.9 ms during `recalc_field` and 17.1 ms alone, so the PATCH is not the cost: its commit waits on WAL fsync during checkpoint syncs, which a job causes by writing 8 to 12 KB of WAL per row. After the fix the largest PATCH fell from 290 to 601 ms to 85 to 246 ms, and p95 was 43 to 45 ms over 240 samples, but one 39-sample run gave 73.8 ms. If CI still fails, raise `max_wal_size` on the CI database (an environment change), not the limit.
-- No Postgres setting was changed. Raising `max_wal_size` gave almost nothing, and a larger `gin_pending_list_limit` would slow search.
+- The database settings in `deploy/docker-compose.yml` (cache, `max_wal_size`) went in after CI failed again. CI at head 18b876d: a person's PATCH p95 during recalc 56.7 ms (limit 50), convert's slowest batch 1,137.7 ms (1 over), recompute_flags' slowest batch 1,532 ms (4 over). The PATCH waits in `COMMIT` for the log flush that the job's own commits also wait for.
+- **Asynchronous commit for job batches (`SET LOCAL synchronous_commit = off`, `pace::async_commit`).** In for the two retention batches, where the progress marker is in the batch's transaction. Not in for convert, recalc, index, flags and import: their checkpoint is a separate write after the batch, so it waits for a decision. Options: accept that the log is written in order (a durable checkpoint implies its batch is durable), or move the checkpoint into the batch's transaction.
+- The retention report now counts batches of 1 s or more.
+- A larger `gin_pending_list_limit` would slow search, and was not changed.
 
 ## Phase 5 — changing many rows in one action
 
