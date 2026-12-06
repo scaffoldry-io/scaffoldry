@@ -206,6 +206,17 @@ pub fn page_after_locked<C: GenericClient>(c: &mut C, app_slug: &str, table_id: 
     paged(c, LOCKED_FIRST_SQL, LOCKED_AFTER_SQL, app_slug, table_id, after, limit)
 }
 
+/// The largest id before the first live row of a table, of any table, or `None` when nothing comes before it or the table has no row.
+/// A walk that reads its pages in the order of the ids starts here, so its first page does not read the rows of the tables before it.
+pub fn id_before_table<C: GenericClient>(c: &mut C, app_slug: &str, table_id: &str) -> Result<Option<String>, postgres::Error> {
+    Ok(c.query_one(
+        "SELECT max(id) FROM dataset_records WHERE id < \
+         (SELECT min(id) FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL)",
+        &[&app_slug, &table_id],
+    )?
+    .get(0))
+}
+
 /// How many live rows a table holds.
 pub fn count_live<C: GenericClient>(c: &mut C, app_slug: &str, table_id: &str) -> Result<i64, postgres::Error> {
     Ok(c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL", &[&app_slug, &table_id])?.get(0))

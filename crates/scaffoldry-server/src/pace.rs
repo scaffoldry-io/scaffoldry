@@ -111,14 +111,7 @@ impl PostgresRepository {
     /// before any page, and holds no lock.
     pub fn id_before_table(&self, app: &str, table: &str) -> Result<Option<String>, RepositoryError> {
         let (app, table) = (app.to_string(), table.to_string());
-        self.with_client(move |c| {
-            Ok(c.query_one(
-                "SELECT max(id) FROM dataset_records WHERE id < \
-                 (SELECT min(id) FROM dataset_records WHERE app_slug = $1 AND table_id = $2 AND deleted_at IS NULL)",
-                &[&app, &table],
-            )?
-            .get(0))
-        })
+        self.with_client(move |c| Ok(scaffoldry_data::records::id_before_table(c, &app, &table)?))
     }
 
     /// Empties the pending list of the GIN index on `search`: its entries go into the index itself, and no write waits for it again until
