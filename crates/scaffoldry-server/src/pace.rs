@@ -27,9 +27,11 @@ pub const BATCH_TARGET: Duration = Duration::from_millis(250);
 /// database empties the list as it did before: no worse than without this.
 pub const SEARCH_LIST_ROWS: i64 = 4_000;
 
-/// The size of a job's next batch, kept so that a batch takes `BATCH_TARGET`. It begins at the size the job was given, which is the most it
-/// ever takes. A batch that took longer than the target makes the next one smaller in proportion, by half at most. A quicker one makes it
-/// larger by a quarter at most, up to where it began. It is never less than a sixteenth of where it began, or one row.
+/// The size of a job's next batch, kept so that a batch takes `BATCH_TARGET`. The size the job was given is the most it ever takes. Its
+/// first batch is a quarter of that: the first has no time to be sized by, and it meets a cold cache. On CI the first page of a conversion
+/// resumed after a restart took over a second three times, and the pages after it 60 to 80 ms. A batch that took longer than the target
+/// makes the next one smaller in proportion, by half at most. A quicker one makes it larger by a quarter at most, up to the size the job
+/// was given. It is never less than a sixteenth of that, or one row.
 pub struct Pace {
     rows: i64,
     start: i64,
@@ -39,7 +41,8 @@ pub struct Pace {
 impl Pace {
     pub fn new(rows: i64) -> Pace {
         let start = rows.max(1);
-        Pace { rows: start, start, least: (start / 16).max(1) }
+        let least = (start / 16).max(1);
+        Pace { rows: (start / 4).max(least), start, least }
     }
 
     /// The number of rows to read for the next batch.

@@ -313,8 +313,8 @@ async fn an_import_writes_smaller_pages_when_the_rows_are_slow() {
     assert_eq!(job.state, "done", "{:?}", job.error);
     let sizes = w.db.run(|c| common::page_sizes(c, "dataset_records"));
     assert_eq!(sizes.iter().sum::<i64>(), 3_000, "every row was written once: {sizes:?}");
-    assert_eq!(sizes[0], 1_000, "the first page is the size an import begins with: {sizes:?}");
-    assert!(sizes[1] <= 500 && sizes[2] <= 300, "a slow page makes the next ones smaller: {sizes:?}");
+    assert_eq!(sizes[0], 250, "the first page is a quarter of the most an import takes, 1,000: {sizes:?}");
+    assert!(sizes[1] < 250 && sizes[2] <= 150, "a slow page makes the next ones smaller: {sizes:?}");
 }
 
 // Bulk writes phase 4: an import empties the search index's pending list itself, between its pages. The database is told to let the list

@@ -15,9 +15,35 @@ fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
+/// A pace at its full size, as a job is after a few quick batches.
+fn full(rows: i64) -> Pace {
+    let mut pace = Pace::new(rows);
+    while pace.rows() < rows {
+        let n = pace.rows();
+        pace.took(n, ms(1));
+    }
+    pace
+}
+
+/// On CI the first page of a conversion resumed after a restart took 1,034, 1,140 and 1,057 ms in three runs, and the pages after it 60
+/// to 80 ms. A job's first batch has no time to be sized by, and it meets a cold cache. So it begins at a quarter of its size.
+#[test]
+fn a_job_begins_at_a_quarter_of_its_size_and_grows_to_it() {
+    let mut pace = Pace::new(500);
+    assert_eq!(pace.rows(), 125, "the first batch is a quarter of the size");
+    let mut sizes = vec![pace.rows()];
+    while pace.rows() < 500 {
+        let n = pace.rows();
+        pace.took(n, ms(10));
+        sizes.push(pace.rows());
+    }
+    assert_eq!(sizes, vec![125, 156, 195, 243, 303, 378, 472, 500], "a quarter more after each quick batch, up to the size");
+    assert_eq!(Pace::new(3).rows(), 1, "a quarter of three rows is one row");
+}
+
 #[test]
 fn a_batch_that_was_quick_keeps_its_size() {
-    let mut pace = Pace::new(500);
+    let mut pace = full(500);
     assert_eq!(pace.rows(), 500);
     pace.took(500, ms(100));
     assert_eq!(pace.rows(), 500, "a batch can be smaller than the size it began with, and never larger");
@@ -25,7 +51,7 @@ fn a_batch_that_was_quick_keeps_its_size() {
 
 #[test]
 fn a_slow_batch_makes_the_next_one_smaller_in_proportion_and_by_half_at_most() {
-    let mut pace = Pace::new(500);
+    let mut pace = full(500);
     pace.took(500, BATCH_TARGET * 4 / 3);
     assert_eq!(pace.rows(), 375, "a third too slow: a quarter fewer rows");
     pace.took(375, BATCH_TARGET * 10);
@@ -34,7 +60,7 @@ fn a_slow_batch_makes_the_next_one_smaller_in_proportion_and_by_half_at_most() {
 
 #[test]
 fn a_size_comes_back_by_a_quarter_at_a_time_and_stops_where_it_began() {
-    let mut pace = Pace::new(400);
+    let mut pace = full(400);
     pace.took(400, BATCH_TARGET * 8);
     pace.took(pace.rows(), BATCH_TARGET * 8);
     assert_eq!(pace.rows(), 100);
@@ -65,7 +91,7 @@ fn a_size_never_falls_below_a_sixteenth_of_where_it_began_or_one_row() {
 
 #[test]
 fn a_last_page_that_came_back_short_says_nothing_about_the_speed() {
-    let mut pace = Pace::new(500);
+    let mut pace = full(500);
     pace.took(12, BATCH_TARGET * 50);
     assert_eq!(pace.rows(), 500);
 }

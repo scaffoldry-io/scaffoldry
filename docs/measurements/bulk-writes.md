@@ -587,5 +587,19 @@ Less log means less for a person's commit to wait on. A test on a 200,000-row ta
 
 The table grew between runs, so the sizes rise. Each pair is comparable. pglz, the compressor that `on` chooses, took 18.0 s against 10.3 s for lz4 in an earlier pair. That matches the slower inserts it caused on CI. `deploy/docker-compose.yml` now sets `wal_compression=lz4`. The official PostgreSQL images are built with lz4.
 
-**Result.** Not yet measured on CI at 1,000,000 rows.
+**Result on CI (head aa564f3).** The log of recalc fell from 6,179 to 4,738 bytes a row, as measured. A person's PATCH p95 during recalc rose to 110.3 ms (79.9 ms before), on a runner that was slower with no job running too (median 21.0 ms against 16.3 ms). In two slow PATCHes the sampler caught the person's backend, and it waited on `LWLock:WALWrite` and `IO:WalSync` both times. The wait is the disk's flush time, not the amount of log. lz4 stays: it cuts the log at little cost.
 
+| Operation | Limit | aa564f3 |
+|---|---|---|
+| `recalc_field`, slowest batch | under 1,000 ms | 578.5 ms. Passes. |
+| `recalc_field`, a person's PATCH p95 | 50 ms | 110.3 ms. Fails. |
+| `recompute_flags`, slowest batch | under 1,000 ms | 1,412.0 ms (3 batches). Fails. The longest page waited on reading the table (103 of 129 samples). |
+| `import_run`, 100,000 rows | under 60 s | 70.9 s. Fails. Each seed file took 66 to 72 s on this runner. |
+| `convert_field` after a restart, slowest batch | under 1,000 ms | 1,056.7 ms. Fails. It is the first page: 1,049 ms, against 60 to 80 ms for the pages after it. |
+| `purge_expired`, first run, slowest batch | under 1,000 ms | 1,114.5 ms (1 batch). Fails. Each seed file took 67 to 78 s on this runner, the slowest yet. Aging took 560.2 s. |
+
+### A job's first batch is a quarter of its size
+
+The first page of the conversion resumed after a restart took over a second in three runs in a row: 1,033.7, 1,140.2 and 1,056.7 ms. The pages after it took 60 to 80 ms. The diagnostics at aa564f3 show that page half on the CPU and half reading and writing data pages: the cache was cold, and the job's first page has no time to be sized by. `Pace` now begins at a quarter of the size the job was given and grows by a quarter after each quick batch. A job of 500 rows to a batch takes 125, 156, 195, 243, 303, 378 and 472 rows before its full size, seven batches. The import, the walks of recalc and convert, the index build and the flag job all start this way. The retention job's batches are a fixed 100 rows and are not changed.
+
+**Result.** Not yet measured on CI at 1,000,000 rows.
