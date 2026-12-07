@@ -98,6 +98,9 @@ notices! {
     // Data layer phase 9: an automation's grant reached its review date, so the automation stopped. The owner is told once. `others` is how many
     // more datasets lapsed with it. It names the dataset, never the automation's data.
     SystemGrantLapsed => "system_grant_lapsed" { dataset: DatasetRef, others: Count },
+    // Pilot readiness phase 6: a request for a row share was decided. The person who asked and the grantee are told. It names the dataset
+    // and how many rows, never a row.
+    RowShareDecided => "row_share_decided" { dataset: DatasetRef, rows: Count, approved: Flag },
 }
 
 /// Who is told.
@@ -137,7 +140,8 @@ impl Notice {
             | Notice::LabelChangeScheduled { .. }
             | Notice::LabelChangeWithdrawn { .. }
             | Notice::RowShareEnded { .. }
-            | Notice::SystemGrantLapsed { .. } => None,
+            | Notice::SystemGrantLapsed { .. }
+            | Notice::RowShareDecided { .. } => None,
         }
     }
 }
@@ -154,8 +158,9 @@ pub const FORCED: &[(&str, &str)] = &[
     ("file_infected", "An infected file always reaches your inbox."),
     ("label_change_scheduled", "A change to who may read data you use, or own, or steward, always reaches your inbox, so nobody learns of it too late."),
     ("label_change_withdrawn", "The withdrawal of a change you were told about always reaches your inbox, so nobody keeps preparing for it."),
-    ("row_share_ended", "The end of a share of rows you own always reaches your inbox, so you know who reads them."),
+    ("row_share_ended", "The end of a share of rows you own, asked for or read always reaches your inbox, so you know who reads them."),
     ("system_grant_lapsed", "A stop of an automation you own always reaches your inbox, so it does not fail unseen."),
+    ("row_share_decided", "A decision on a share of rows you asked for, or that is for you, always reaches your inbox, so you know what you may read."),
 ];
 
 /// The channel when neither the person nor the institution chose one.
@@ -188,7 +193,8 @@ pub fn label(kind: &str) -> &'static str {
         "access_request_waiting" => "A request for access to a dataset waits on you",
         "label_change_scheduled" => "A change to who may read a dataset is scheduled",
         "label_change_withdrawn" => "A scheduled change to who may read a dataset is withdrawn",
-        "row_share_ended" => "A share of rows you own ends",
+        "row_share_ended" => "A share of rows you own, asked for or read ends",
+        "row_share_decided" => "A share of rows you asked for, or that is for you, is decided",
         "system_grant_lapsed" => "An automation you own stops because its access lapsed",
         _ => "Other notices",
     }
@@ -464,6 +470,23 @@ pub fn render(state: &SharedState, notice: &Notice) -> (String, String, Value) {
                 format!("A share of {what} of {name} reached its date and ended. The person it was for reads nothing more through it."),
                 link("/datasets".to_string(), json!({ "dataset": dataset.0 })),
             )
+        }
+        Notice::RowShareDecided { dataset, rows, approved } => {
+            let name = crate::service::catalog::name_of(state, &dataset.0).unwrap_or_else(|| "a dataset".to_string());
+            let what = if rows.0 == 1 { "1 row".to_string() } else { format!("{} rows", rows.0) };
+            if approved.0 {
+                (
+                    format!("A share of {name} was approved"),
+                    format!("A share of {what} of {name} was approved. It is open until its date."),
+                    link("/datasets".to_string(), json!({ "dataset": dataset.0 })),
+                )
+            } else {
+                (
+                    format!("A share of {name} was declined"),
+                    format!("A share of {what} of {name} was declined. Nothing was opened. The steward's reason is on the request."),
+                    link("/datasets".to_string(), json!({ "dataset": dataset.0 })),
+                )
+            }
         }
         Notice::SystemGrantLapsed { dataset, others } => {
             let name = crate::service::catalog::name_of(state, &dataset.0).unwrap_or_else(|| "a dataset".to_string());

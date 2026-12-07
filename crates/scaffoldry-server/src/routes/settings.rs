@@ -26,6 +26,7 @@ pub const ALLOWED_KEYS: &[&str] = &[
     "access.agent_session_hours",
     "access.person_grant_max_days",
     "access.request_max_days",
+    "access.max_row_shares",
     "access.review_days",
     "access.conflicts",
     "jobs.schedules_disabled",
@@ -83,6 +84,8 @@ pub fn validate_setting(key: &str, value: &Value) -> bool {
         }
         "access.person_grant_max_days" | "access.request_max_days" => value.as_i64().is_some_and(|n| (1..=365).contains(&n)),
         "access.review_days" => value.as_i64().is_some_and(|n| (30..=730).contains(&n)),
+        // The most row shares one person holds or waits for. Null is no limit.
+        "access.max_row_shares" => value.is_null() || value.as_i64().is_some_and(|n| (1..=10_000).contains(&n)),
         "access.conflicts" => scaffoldry_core::conflicts::parse(value).is_ok(),
         "access.agent_session_hours" => value.as_i64().is_some_and(|n| (1..=24).contains(&n)),
         "tokens.max_days" | "process.stale_days" => {

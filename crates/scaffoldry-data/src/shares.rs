@@ -174,6 +174,11 @@ pub fn end<C: GenericClient>(tx: &mut C, id: Uuid, status: &str, by: Option<&str
     Ok(true)
 }
 
+/// How many shares a person holds or waits for: approved and not ended, or requested and not decided.
+pub fn live_for<C: GenericClient>(c: &mut C, grantee: &str) -> Result<i64, postgres::Error> {
+    Ok(c.query_one("SELECT count(*) FROM row_shares WHERE lower(grantee) = lower($1) AND status IN ('Requested', 'Approved')", &[&grantee])?.get(0))
+}
+
 /// The approved shares whose date has come at `now` (RFC 3339), oldest date first.
 pub fn due<C: GenericClient>(c: &mut C, now: &str, limit: i64) -> Result<Vec<Uuid>, postgres::Error> {
     Ok(c.query("SELECT id FROM row_shares WHERE status = 'Approved' AND expires_at <= $1::text::timestamptz ORDER BY expires_at, id LIMIT $2", &[&now, &limit])?.iter().map(|r| r.get(0)).collect())
