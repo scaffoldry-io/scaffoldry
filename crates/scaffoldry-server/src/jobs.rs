@@ -302,7 +302,7 @@ pub static JOB_KINDS: &[JobKind] = &[
     JobKind {
         name: "remind_lapses",
         title: "Warning of access that lapses",
-        description: "Tells the owner of an automation before a grant reaches its review date and once it has, and tells a person and the condition's owners before a condition ends and once it has. It changes no access.",
+        description: "Tells the owner of an automation before a grant reaches its review date and once it has, and tells a person and the condition's owners before a condition ends and once it has, and changes no access.",
         max_attempts: 3,
         max_concurrent: 1,
         run: crate::service::lapses::remind_job,
