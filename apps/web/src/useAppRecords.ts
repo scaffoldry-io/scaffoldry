@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiClient, ApiError, type AppRecord } from "./api";
+import { dataGovernanceApi, type UpcomingLabelChange } from "./dataGovernanceApi";
 import { presenceAfter, subscribe, type LiveEvent, type PresenceState } from "./realtime";
 import { explainError } from "./ui/explainError";
 
@@ -39,8 +40,9 @@ function changedFields(before: Record<string, unknown>, after: Record<string, un
  * A cell being typed in keeps its draft: the save then names the version the person began with, and the server's
  * version check decides.
  */
-export function useAppRecords(slug: string | null) {
+export function useAppRecords(slug: string | null, tableId?: string) {
   const [records, setRecords] = useState<AppRecord[]>([]);
+  const [upcomingChanges, setUpcomingChanges] = useState<UpcomingLabelChange[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -65,20 +67,29 @@ export function useAppRecords(slug: string | null) {
   const load = useCallback(async () => {
     if (!slug) {
       setRecords([]);
+      setUpcomingChanges([]);
       return;
     }
     setLoading(true);
     setError(null);
     setOutside(new Set());
     try {
-      setRecords(await apiClient.listRecords(slug));
+      if (tableId) {
+        const page = await dataGovernanceApi.listTableRecords(slug, tableId);
+        setRecords(Array.isArray(page?.records) ? page.records : []);
+        setUpcomingChanges(Array.isArray(page?.upcoming_changes) ? page.upcoming_changes : []);
+      } else {
+        setRecords(await apiClient.listRecords(slug));
+        setUpcomingChanges([]);
+      }
     } catch (e) {
       setRecords([]);
+      setUpcomingChanges([]);
       setError(e instanceof Error ? e.message : "The records could not be loaded.");
     } finally {
       setLoading(false);
     }
-  }, [slug]);
+  }, [slug, tableId]);
 
   useEffect(() => {
     void load();
@@ -242,6 +253,7 @@ export function useAppRecords(slug: string | null) {
 
   return {
     records,
+    upcomingChanges,
     loading,
     error,
     notice,

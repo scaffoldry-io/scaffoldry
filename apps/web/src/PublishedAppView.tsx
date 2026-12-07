@@ -8,6 +8,8 @@ import { BoardView } from "./views/BoardView";
 import { CalendarView } from "./views/CalendarView";
 import { GalleryView } from "./views/GalleryView";
 import { apiClient, type AppView } from "./api";
+import { dataGovernanceApi, type UpcomingLabelChange } from "./dataGovernanceApi";
+import { UpcomingChangesBanner } from "./UpcomingChangesBanner";
 
 /** A page of the app as the server stores it: a view of the app, or a custom page shown in a frame. */
 interface NavPage {
@@ -92,19 +94,54 @@ interface PublishedAppViewProps {
   onOpenBuilder?: (slug: string) => void;
   onOpenIntakeForm?: (tableId?: string) => void;
   onBackToDesk?: () => void;
+  upcomingChanges?: UpcomingLabelChange[];
 }
 
 /**
  * The published app screen: the app's own tables, and the rows the server holds for it. It builds its columns
  * from the app's definition, so it works for an app of any shape. It holds no rows of its own.
  */
-export const PublishedAppView: React.FC<PublishedAppViewProps> = ({ app, onOpenBuilder, onOpenIntakeForm, onBackToDesk }) => {
+export const PublishedAppView: React.FC<PublishedAppViewProps> = ({
+  app,
+  onOpenBuilder,
+  onOpenIntakeForm,
+  onBackToDesk,
+  upcomingChanges: providedUpcoming,
+}) => {
   const pages = navPages(app);
   const [pageId, setPageId] = useState<string | null>(null);
+  const [loadedUpcoming, setLoadedUpcoming] = useState<UpcomingLabelChange[]>([]);
+  const primaryTableId = app.manifest.views?.[0]?.table_id ?? app.manifest.tables?.[0]?.id ?? null;
+
+  useEffect(() => {
+    if (providedUpcoming !== undefined || !primaryTableId) {
+      setLoadedUpcoming([]);
+      return;
+    }
+    let live = true;
+    dataGovernanceApi
+      .listTableRecords(app.slug, primaryTableId)
+      .then((res) => {
+        if (live) setLoadedUpcoming(Array.isArray(res?.upcoming_changes) ? res.upcoming_changes : []);
+      })
+      .catch(() => {
+        if (live) setLoadedUpcoming([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [app.slug, primaryTableId, providedUpcoming]);
+
+  const upcomingChanges = providedUpcoming ?? loadedUpcoming;
   const open = pages.find((p) => p.id === (pageId ?? pages[0]?.id));
   const workspace = <MultiViewWorkspace app={app} onBack={() => onBackToDesk?.()} onOpenStudio={() => onOpenBuilder?.(app.slug)} />;
   return (
     <div data-testid="published-app-runtime" className="min-h-screen bg-slate-50 dark:bg-slate-950">
+      {upcomingChanges.length > 0 && (
+        <div className="px-6 pt-3">
+          <UpcomingChangesBanner changes={upcomingChanges} />
+        </div>
+      )}
       {onOpenIntakeForm && (
         <div className="px-6 pt-3 flex justify-end">
           <button
