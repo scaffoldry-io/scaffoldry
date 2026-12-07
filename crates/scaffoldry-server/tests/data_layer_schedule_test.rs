@@ -497,7 +497,7 @@ async fn every_person_on_the_plan_has_a_recorded_notice_after_approval_and_none_
     assert_eq!(s, StatusCode::OK, "{read}");
     let plan = &read["schedule"]["plan"];
     let ids: Vec<&str> = plan["audiences"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, vec!["lose_access", "owners", "stewards", "compliance"], "{plan}");
+    assert_eq!(ids, vec!["lose_access", "owners", "stewards", "compliance", "automation_owners"], "{plan}");
     assert_eq!(plan["notice_days_min"], 30);
     assert!(plan["notice_days"].as_i64().unwrap() >= 40, "{plan}");
     assert_eq!(plan["timeline"][0]["action"], "first_notice");
@@ -918,4 +918,105 @@ async fn an_exception_keeps_only_what_the_person_could_read_before() {
             assert_ne!(s, StatusCode::OK, "{name} is readable by the clerk: {b}");
         }
     }
+}
+
+/// Calls an MCP tool and returns its result.
+async fn tool(w: &World, token: &str, name: &str, args: Value) -> Value {
+    let payload = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+    let req = Request::builder().method("POST").uri("/api/mcp").header("authorization", format!("Bearer {token}")).header("content-type", "application/json").body(Body::from(payload.to_string())).unwrap();
+    let resp = w.app.clone().oneshot(req).await.unwrap();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice::<Value>(&bytes).unwrap()["result"].clone()
+}
+
+// 10. Pilot readiness phase 6: the people on the plan are reminded a week before and a day before, each once. On the date each is told the
+// change took effect, and the stewards get a closing report with the counts. No notice holds a row or a value.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plan_reminds_its_people_tells_them_on_the_day_and_reports_to_the_stewards() {
+    let w = world().await;
+    let sc = scheduled(&w).await;
+    let (s, b) = plan_approve(&w, &w.steward2, &sc.change).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let people = audience(&w, &sc.change).len();
+    let first = notices(&w, "label_change_scheduled").len();
+    assert!(people > 0 && first > 0);
+
+    run_due(&w, at(20)).await;
+    assert_eq!(notices(&w, "label_change_scheduled").len(), first, "twenty days ahead is no time for a reminder");
+    run_due(&w, sc.effective - chrono::Duration::days(6)).await;
+    let week = notices(&w, "label_change_scheduled").len();
+    assert_eq!(week, first * 2, "a week before, each person told is reminded once");
+    run_due(&w, sc.effective - chrono::Duration::days(5)).await;
+    assert_eq!(notices(&w, "label_change_scheduled").len(), week, "and not again for the same step");
+    run_due(&w, sc.effective - chrono::Duration::hours(12)).await;
+    assert_eq!(notices(&w, "label_change_scheduled").len(), first * 3, "a day before, a last reminder");
+
+    assert_eq!(run_due(&w, sc.effective + chrono::Duration::seconds(1)).await, 1, "it applies on its date");
+    let applied = notices(&w, "label_change_applied");
+    assert_eq!(applied.len(), first, "each person told is told it took effect: {applied:?}");
+    let report = notices(&w, "label_change_report");
+    let stewards: BTreeSet<String> = report.iter().map(|r| r.0.clone()).collect();
+    assert!(!report.is_empty() && stewards.iter().all(|p| p == STEWARD || p == STEWARD2), "the stewards get the report: {report:?}");
+    assert!(report[0].2.contains(&format!("{first} people")), "the report counts who was told: {}", report[0].2);
+    run_due(&w, sc.effective + chrono::Duration::hours(1)).await;
+    assert_eq!(notices(&w, "label_change_applied").len(), first, "once");
+    assert_eq!(notices(&w, "label_change_report").len(), report.len(), "once");
+
+    let text: String = w.db.run(|c| c.query_one("SELECT string_agg(title || ' ' || body || ' ' || coalesce(link::text, ''), ' ') FROM notifications WHERE kind LIKE 'label_change_%'", &[]).unwrap().get(0));
+    for value in ["Secretname", "Hiddenvalue", sc.p1.as_str(), sc.c1.as_str()] {
+        assert!(!text.contains(value), "a notice named a row or a value: {text}");
+    }
+}
+
+// 11. Pilot readiness phase 6: the owner of an automation that holds a grant on the dataset is on the plan, and told with everyone else.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_of_an_automation_that_reads_the_dataset_is_on_the_plan() {
+    let w = world().await;
+    let sc = scheduled(&w).await;
+    let dataset = dataset_id(&w).await;
+    let (slug, robot_owner) = (w.slug.clone(), "rob.owner@science.state.edu".to_string());
+    let (owner, ds) = (robot_owner.clone(), dataset.clone());
+    w.db.run(move |c| {
+        c.execute("INSERT INTO system_users (flow_id, app_slug, name, owner, created_by, updated_by) VALUES ('flow-intake', $1, 'Intake', $2, 'test', 'test')", &[&slug, &owner]).unwrap();
+        c.execute(
+            "INSERT INTO system_grants (id, flow_id, dataset_id, app_slug, table_id, action, fields, reason, approved_by, review_by) \
+             VALUES ($1, 'flow-intake', $2, $3, 'students', 'read', '{name}', 'Reads new students', 'test', NOW() + interval '90 days')",
+            &[&Uuid::new_v4(), &ds, &slug],
+        )
+        .unwrap();
+    });
+    // The plan is built when the change is approved for its date, so a second change is scheduled now that the automation exists.
+    let p2 = row(&w, "Una Other", w.physics, None).await;
+    let (s, made) = propose_tags(&w, &dataset, &w.steward, &["phi"], &[], &[&p2]).await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let change = made["id"].as_str().unwrap().to_string();
+    let (s, b) = decide(&w, &w.steward2, &change, json!({ "decision": "approve", "reason": "Notice first", "effective_at": at(40).to_rfc3339() })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let on_plan = audience(&w, &change);
+    let robot = on_plan.iter().find(|p| p.0 == robot_owner).unwrap_or_else(|| panic!("the automation's owner is on the plan: {on_plan:?}"));
+    assert!(robot.1.contains(&"automation_owners".to_string()), "{robot:?}");
+    let (s, b) = plan_approve(&w, &w.steward2, &change).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(notices(&w, "label_change_scheduled").iter().any(|n| n.0 == robot_owner), "the owner is told");
+    let _ = sc;
+}
+
+// 12. Pilot readiness phase 6: `upcoming_changes` is on a single record read and on the MCP `get_record` result, as it is on a list.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_record_read_and_the_mcp_read_carry_upcoming_changes() {
+    let w = world().await;
+    let sc = scheduled(&w).await;
+    let (s, b) = plan_approve(&w, &w.steward2, &sc.change).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    for uri in [format!("/api/v1/apps/{}/records/{}", w.slug, sc.p1), format!("/api/v1/apps/{}/tables/students/records/{}", w.slug, sc.p1)] {
+        let (s, body) = rest(&w.app, "GET", &uri, &w.outsider, None).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(body["upcoming_changes"][0]["id"], json!(sc.change), "{uri}: {body}");
+        assert_eq!(body["id"], json!(sc.p1), "the record is still the body: {body}");
+        let (_, body) = rest(&w.app, "GET", &uri, &w.science, None).await;
+        assert!(body.get("upcoming_changes").is_none(), "an unaffected reader sees none: {body}");
+    }
+    let result = tool(&w, &w.outsider, "get_record", json!({ "app_slug": w.slug, "record_id": sc.p1 })).await;
+    let text = result["content"][0]["text"].as_str().map(str::to_string).unwrap_or_else(|| result.to_string());
+    assert!(text.contains("upcoming_changes") && text.contains(&sc.change), "the agent sees it too: {text}");
 }

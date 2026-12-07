@@ -13,7 +13,11 @@
 //!   path, with one `DataLabelChanged` entry.
 //! - **Withdrawal.** The steward may withdraw a scheduled change. Its exceptions end, and the people who were told are told.
 //!
-//! Not built: reminders, the urgent path, acknowledgements and the closing report.
+//! - **Reminders, the date and the report (pilot readiness phase 6).** The same job reminds each person told a week before and a day
+//!   before, once each, tells them on the date that the change took effect, and sends the stewards a closing report with the counts.
+//!   The owners of automations that hold a live grant on the dataset are an audience of the plan.
+//!
+//! Not built: the urgent path and acknowledgements.
 
 use super::{ask_of, bad, ledger_of, load, losers, plan_of, protective, reason_of, stewards_of, storage, Ask, Kind};
 use crate::notifications::{notify, Count, DatasetRef, Flag, Notice, Recipients};
@@ -35,7 +39,9 @@ use uuid::Uuid;
 type People = Vec<(String, Vec<String>)>;
 
 /// The audiences of a plan, in the order the plan lists them.
-const AUDIENCES: [&str; 4] = ["lose_access", "owners", "stewards", "compliance"];
+const AUDIENCES: [&str; 5] = ["lose_access", "owners", "stewards", "compliance", "automation_owners"];
+/// The reminders before the date, in days, latest last. Each person told before a step is reminded at it once.
+const REMINDERS: [i64; 2] = [7, 1];
 /// The furthest ahead a change may be scheduled, in days.
 const MAX_AHEAD_DAYS: i64 = 366;
 /// The most people the steward's read lists by name.
@@ -142,6 +148,12 @@ fn owners(ask: &Ask, state: &SharedState) -> BTreeSet<String> {
     crate::service::members::people_with_roles(&ws, state).into_iter().filter(|(_, r)| *r >= crate::service::members::Role::Admin).map(|(p, _)| p).collect()
 }
 
+/// The people who own the automations that hold a live grant on the dataset. A position or a group is read now.
+fn automation_owners(row: &crate::repository_catalog::CatalogRow, state: &SharedState) -> BTreeSet<String> {
+    let keys = state.repository.automation_owners_of(&row.id).unwrap_or_default();
+    keys.iter().flat_map(|k| crate::service::members::people_of_key(k, state)).map(|p| p.to_lowercase()).collect()
+}
+
 /// The people who hold a compliance role today.
 fn compliance(state: &SharedState) -> BTreeSet<String> {
     state.repository.all_holders().unwrap_or_default().into_iter().filter(|h| h.affiliation == "compliance" && h.in_force()).map(|h| h.eppn).collect()
@@ -154,6 +166,7 @@ fn audiences(ask: &Ask, row: &crate::repository_catalog::CatalogRow, cats: &[Cat
     out.insert("owners", owners(ask, state));
     out.insert("stewards", stewards_of(row, state).into_iter().map(|s| s.to_lowercase()).collect());
     out.insert("compliance", compliance(state));
+    out.insert("automation_owners", automation_owners(row, state));
     Ok(out)
 }
 
@@ -162,6 +175,7 @@ fn audience_name(id: &str) -> &'static str {
         "lose_access" => "People who will lose access",
         "owners" => "Owners of the app",
         "stewards" => "Stewards of the dataset",
+        "automation_owners" => "Owners of automations that read it",
         _ => "Privacy and compliance",
     }
 }
@@ -172,9 +186,19 @@ fn told(id: &str, dataset: &str, date: &str) -> String {
         "lose_access" => format!("Access to some rows of {dataset} changes on {date}, and you will lose it. You may ask for an exception before then, with a reason and an end date. A steward decides. Reading the dataset shows the notice."),
         "owners" => format!("Who may read some rows of {dataset} changes on {date}. The apps, automations and processes you own that read it may be affected. Check them before then."),
         "stewards" => format!("A change to who may read some rows of {dataset} takes effect on {date}. You decide the exceptions people ask for until then."),
+        "automation_owners" => format!("An automation you own reads {dataset}. Who may read some of its rows changes on {date}, and the automation may stop reading them. Check it before then."),
         _ => format!("A change to who may read some rows of {dataset} takes effect on {date}. The ledger records it."),
     };
     text.chars().take(500).collect()
+}
+
+/// The steps of a plan: the first notice, a reminder at each step after it, the date, and the closing report.
+fn timeline(days: i64) -> Value {
+    let mut steps = vec![json!({ "action": "first_notice", "days_before": days })];
+    steps.extend(REMINDERS.iter().filter(|r| **r < days).map(|r| json!({ "action": "reminder", "days_before": r })));
+    steps.push(json!({ "action": "effective", "days_before": 0 }));
+    steps.push(json!({ "action": "closing_report", "days_before": 0 }));
+    Value::Array(steps)
 }
 
 /// The plan document (`label-change-plan.schema.json`) and the people it tells, each with the audiences that name them.
@@ -195,7 +219,7 @@ fn plan_doc(ask: &Ask, row: &crate::repository_catalog::CatalogRow, at: DateTime
         "effective_at": rfc3339(at), "notice_days": days, "notice_days_min": min,
         "change": { "kind": kind, "adds": added(ask), "removes": removed(ask) },
         "audiences": list,
-        "timeline": [{ "action": "first_notice", "days_before": days }, { "action": "effective", "days_before": 0 }],
+        "timeline": timeline(days),
         "channels": ["inbox", "email", "api"],
     });
     Ok((plan, by_person.into_iter().collect()))
@@ -553,7 +577,8 @@ fn apply_one(state: &SharedState, id: Uuid) -> Result<bool, String> {
     Ok(matches!(state.repository.decide_label_change(req).map_err(storage)?, DecideOutcome::Applied { .. }))
 }
 
-/// Applies each scheduled change whose plan was approved and whose date is `now` or earlier. Returns how many it applied. The time is an
+/// Applies each scheduled change whose plan was approved and whose date is `now` or earlier, and each held change whose open work has
+/// ended. Returns how many it applied. The time is an
 /// argument, so a test never waits for a date.
 pub fn apply_due(state: &SharedState, now: DateTime<Utc>) -> Result<usize, String> {
     let due = state.repository.due_label_changes(&rfc3339(now), BATCH).map_err(|e| e.to_string())?;
@@ -565,7 +590,82 @@ pub fn apply_due(state: &SharedState, now: DateTime<Utc>) -> Result<usize, Strin
             Err(e) => eprintln!("Warning: label change {id} could not be applied on its date: {e}"),
         }
     }
+    // A change held for new work only applies once the open work on its rows has ended (pilot readiness phase 6).
+    for id in state.repository.held_label_changes(BATCH).map_err(|e| e.to_string())? {
+        let Some(change) = state.repository.label_change(id).map_err(|e| e.to_string())? else { continue };
+        let Some(row) = state.repository.catalog_row(&change.dataset_id).map_err(|e| e.to_string())? else { continue };
+        match super::release(change, &row, JOB_ACTOR, state) {
+            Ok(_) => applied += 1,
+            Err(crate::service::ServiceError::Conflict(_)) => {}
+            Err(e) => eprintln!("Warning: held label change {id} could not be applied: {e:?}"),
+        }
+    }
+    remind(state, now)?;
+    report(state)?;
     Ok(applied)
+}
+
+/// Reminds the people told of a change that comes within a week: at the step it has reached, once, and only those told before the step.
+fn remind(state: &SharedState, now: DateTime<Utc>) -> Result<(), String> {
+    let storage = |e: crate::repository::RepositoryError| e.to_string();
+    let first = REMINDERS.iter().copied().max().unwrap_or(0);
+    for (id, dataset, at) in state.repository.label_changes_coming(&rfc3339(now), i32::try_from(first).unwrap_or(7)).map_err(storage)? {
+        // The step reached is the last whose day has come.
+        let Some(step) = REMINDERS.iter().copied().filter(|s| at - Duration::days(*s) <= now).min() else { continue };
+        let days = days_until(at, now).max(1);
+        for t in state.repository.label_to_remind(id, i32::try_from(step).unwrap_or(1), at - Duration::days(step)).map_err(storage)? {
+            let loses = t.audiences.iter().any(|a| a == "lose_access");
+            let notice = Notice::LabelChangeScheduled { dataset: DatasetRef(dataset.clone()), days: Count(u32::try_from(days).unwrap_or(u32::MAX)), loses: Flag(loses) };
+            match notify(state, &Recipients::Person(t.person.clone()), None, &notice) {
+                Ok(_) => state.repository.label_mark_reminded(id, &t.person, i32::try_from(step).unwrap_or(1)).map_err(storage)?,
+                Err(e) => eprintln!("Warning: a reminder of label change {id} could not be sent to a person on its plan: {e}"),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Tells each person told of a change that it took effect, then sends the stewards the closing report. A failure is tried again next run.
+fn report(state: &SharedState) -> Result<(), String> {
+    let storage = |e: crate::repository::RepositoryError| e.to_string();
+    for (id, dataset) in state.repository.label_changes_unreported(BATCH).map_err(storage)? {
+        let mut failed = false;
+        for t in state.repository.label_unapplied_notices(id).map_err(storage)? {
+            let loses = t.audiences.iter().any(|a| a == "lose_access");
+            match notify(state, &Recipients::Person(t.person.clone()), None, &Notice::LabelChangeApplied { dataset: DatasetRef(dataset.clone()), loses: Flag(loses) }) {
+                Ok(_) => state.repository.label_mark_applied_notified(id, &t.person).map_err(storage)?,
+                Err(e) => {
+                    failed = true;
+                    eprintln!("Warning: a person on the plan of label change {id} could not be told it took effect: {e}");
+                }
+            }
+        }
+        if failed {
+            continue;
+        }
+        let Some(row) = state.repository.catalog_row(&dataset).map_err(storage)? else { continue };
+        let told = state.repository.label_audience_counts(id).map_err(storage)?.sent;
+        let kept = state.repository.label_exceptions(id).map_err(storage)?.iter().filter(|e| e.status == "Approved").count();
+        let notice = Notice::LabelChangeReport { dataset: DatasetRef(dataset.clone()), told: Count(u32::try_from(told).unwrap_or(u32::MAX)), exceptions: Count(u32::try_from(kept).unwrap_or(u32::MAX)) };
+        let stewards: Vec<String> = stewards_of(&row, state).into_iter().map(|s| s.to_lowercase()).collect();
+        match notify(state, &Recipients::People(stewards), None, &notice) {
+            Ok(_) => state.repository.label_mark_reported(id).map_err(storage)?,
+            Err(e) => eprintln!("Warning: the closing report of label change {id} could not be sent: {e}"),
+        }
+    }
+    Ok(())
+}
+
+/// A record as a reader receives it, with `upcoming_changes` when a scheduled change affects them, as a list of the table shows it
+/// (pilot readiness phase 6). For a single read over HTTP and for the MCP `get_record` tool.
+pub fn record_with_upcoming(caller: &AuthUser, record: &crate::state::DatasetRecord, state: &SharedState) -> Value {
+    let mut body = serde_json::to_value(record).unwrap_or(Value::Null);
+    if let Some(table) = record.data.get("_table_id").and_then(Value::as_str) {
+        if let Some(up) = upcoming(caller, &record.app_slug, table, state) {
+            body["upcoming_changes"] = up;
+        }
+    }
+    body
 }
 
 /// The `apply_label_changes` job, run every minute.

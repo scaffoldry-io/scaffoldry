@@ -1029,3 +1029,52 @@ mod cost {
         });
     }
 }
+
+// 11. Pilot readiness phase 6: the person who asked and the grantee are told when a share is decided, and the grantee is told when it ends.
+// A notice names the dataset and a count of rows, never a row or a value.
+#[tokio::test]
+async fn the_requester_and_the_grantee_are_told_of_the_decision_and_the_end() {
+    let w = world().await;
+    let r = rows(&w).await;
+    let live = approved(&w, &r, body(&[&r.r1, &r.r2], "read", &["name"], 30)).await;
+    let told = notices(&w, "row_share_decided");
+    assert_eq!(told, vec![GRANTEE.to_string(), OWNER.to_string()], "the person who asked and the grantee, not the steward who decided");
+    let (s, made) = request(&w, &w.owner, &r.dataset, body(&[&r.r1], "read", &["score"], 30)).await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let (s, b) = decide(&w, &w.s2, made["id"].as_str().unwrap(), "decline").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(notices(&w, "row_share_decided").len(), 4, "a decline is told too");
+    let declined: i64 = w.db.run(|c| c.query_one("SELECT count(*) FROM notifications WHERE kind = 'row_share_decided' AND title LIKE '%declined%'", &[]).unwrap().get(0));
+    assert_eq!(declined, 2);
+
+    expire(&w, &live);
+    assert_eq!(end_due(&w).await, 1);
+    assert!(notices(&w, "row_share_ended").contains(&GRANTEE.to_string()), "the grantee is told the share ended");
+
+    let text: String = w.db.run(|c| c.query_one("SELECT string_agg(title || ' ' || body || ' ' || coalesce(link::text, ''), ' ') FROM notifications WHERE kind LIKE 'row_share_%'", &[]).unwrap().get(0));
+    for value in ["Quin Hiddenvalue", "Zed Secretname", &r.r1, &r.r2] {
+        assert!(!text.contains(value), "a notice named a row or a value: {text}");
+    }
+}
+
+// 12. Pilot readiness phase 6: the setting `access.max_row_shares` limits the live shares one person holds or waits for. A request past it is
+// refused, and one that ends makes room. With no setting there is no limit.
+#[tokio::test]
+async fn a_person_holds_no_more_live_shares_than_the_setting_allows() {
+    let w = world().await;
+    let r = rows(&w).await;
+    approved(&w, &r, body(&[&r.r1], "read", &["name"], 30)).await;
+    let (s, made) = request(&w, &w.owner, &r.dataset, body(&[&r.r2], "read", &["name"], 30)).await;
+    assert_eq!(s, StatusCode::CREATED, "no setting, no limit: {made}");
+    let (s, b) = rest(&w.app, "PUT", "/api/v1/settings/access.max_row_shares", &w.admin, Some(json!(2))).await;
+    assert!(s.is_success(), "{b}");
+    let (s, b) = request(&w, &w.owner, &r.dataset, body(&[&r.r1], "read", &["score"], 30)).await;
+    assert_eq!(s, StatusCode::CONFLICT, "two live shares already: {b}");
+    assert!(b.to_string().contains("2"), "the answer says the limit: {b}");
+    let (s, b) = rest(&w.app, "POST", &format!("/api/v1/data/row-shares/{}/withdraw", made["id"].as_str().unwrap()), &w.owner, Some(json!({ "reason": "Not needed" }))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = request(&w, &w.owner, &r.dataset, body(&[&r.r1], "read", &["score"], 30)).await;
+    assert_eq!(s, StatusCode::CREATED, "a withdrawn request makes room: {b}");
+    let (s, b) = rest(&w.app, "PUT", "/api/v1/settings/access.max_row_shares", &w.admin, Some(json!(0))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "the limit is at least one: {b}");
+}

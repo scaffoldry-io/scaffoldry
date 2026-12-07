@@ -1201,7 +1201,8 @@ fn run_get_record(caller: &AuthUser, _origin: &Origin, args: Value, state: &Shar
         if args.limit.is_some() || args.cursor.is_some() {
             return Err(ServiceError::BadRequest("Arguments 'limit' and 'cursor' are for history: true".to_string()));
         }
-        return to_value(&records::get_record(caller, &args.app_slug, &args.record_id, state)?);
+        let record = records::get_record(caller, &args.app_slug, &args.record_id, state)?;
+        return Ok(crate::service::label_changes::schedule::record_with_upcoming(caller, &record, state));
     }
     let limit = args.limit.unwrap_or(crate::service::history::DEFAULT_PAGE);
     if limit == 0 || limit > MAX_ROWS {

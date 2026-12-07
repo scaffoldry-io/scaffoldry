@@ -16,6 +16,8 @@ FROM rust:1-bookworm AS server
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+# The server compiles in the control catalogs, the app manifest schema and the sensitivity presets.
+COPY governance ./governance
 RUN cargo build --release -p scaffoldry-server
 
 # Stage 3: small runtime image, non-root.

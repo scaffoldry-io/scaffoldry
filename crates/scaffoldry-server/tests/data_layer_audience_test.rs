@@ -740,3 +740,41 @@ async fn the_set_form_and_the_scan_form_read_the_same_rows() {
     let (page, _) = wide.clause_for_page("r.id", &w.slug, "students", 1);
     assert!(page.contains("OFFSET 0"), "and the page keeps its probes: {page}");
 }
+
+// 10. Pilot readiness phase 6: a person is told before a condition lapses, and again when it has lapsed, once each. The holders of the
+// position that owns the condition are told too, so they can renew it. The notice names the person and the days, never a row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_and_the_owner_are_told_before_a_condition_lapses_and_when_it_has() {
+    let w = world().await;
+    let condition = format!("/api/v1/admin/people/{READER}/conditions/ferpa_training");
+    let body = |until: String| json!({ "until": until, "owner": "registrar", "source": "manual", "reason": "The registrar confirmed the training" });
+    let remind = |w: &World| {
+        let state = w.state.clone();
+        async move { tokio::task::spawn_blocking(move || scaffoldry_server::service::lapses::remind_due(&state, chrono::Utc::now())).await.unwrap().unwrap() }
+    };
+    let told = |w: &World| -> Vec<(String, String)> {
+        w.db.run(|c| c.query("SELECT lower(recipient), title FROM notifications WHERE kind = 'condition_lapsing' ORDER BY created_at, recipient", &[]).unwrap().iter().map(|r| (r.get(0), r.get(1))).collect())
+    };
+
+    let (s, b) = rest(&w.app, "PUT", &condition, &w.admin, Some(body(day(60)))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    remind(&w).await;
+    assert!(told(&w).is_empty(), "sixty days away is too early to remind");
+
+    rest(&w.app, "PUT", &condition, &w.admin, Some(body(day(10)))).await;
+    remind(&w).await;
+    let first = told(&w);
+    let people: std::collections::BTreeSet<String> = first.iter().map(|(p, _)| p.clone()).collect();
+    assert!(people.contains(READER) && people.contains(REGISTRAR), "the person and the owner's holders: {first:?}");
+    assert!(first.iter().all(|(_, t)| t.contains("11 days")), "the days left, the last day counted: {first:?}");
+    remind(&w).await;
+    assert_eq!(told(&w).len(), first.len(), "a reminder is sent once");
+
+    rest(&w.app, "PUT", &condition, &w.admin, Some(body(day(-1)))).await;
+    remind(&w).await;
+    let after = told(&w);
+    let lapsed: Vec<&(String, String)> = after.iter().filter(|(_, t)| t.contains("lapsed")).collect();
+    assert!(lapsed.iter().any(|(p, _)| p == READER), "the person is told it lapsed: {after:?}");
+    remind(&w).await;
+    assert_eq!(told(&w).len(), after.len(), "and once");
+}

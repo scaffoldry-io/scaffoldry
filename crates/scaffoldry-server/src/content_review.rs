@@ -75,7 +75,7 @@ pub struct Review {
 }
 
 /// What a batch counted for one field and category: matches, rows, up to five record ids, and whether only the start of a field was read.
-type Counted = (i64, i64, Vec<String>, bool);
+type Counted = (i64, i64, Vec<String>, bool, Vec<String>);
 
 /// The review of a table, with the content scan's detectors.
 pub fn plan(state: &SharedState, scope: &Scope) -> Result<Review, String> {
@@ -130,7 +130,13 @@ fn detector_id(category: &str) -> String {
 pub fn begin(repo: &PostgresRepository, review: &Review) -> Result<(), RepositoryError> {
     let (app, table) = (review.scope.app_slug.clone(), review.scope.table_id.clone());
     repo.with_client(move |c| {
-        c.execute("UPDATE content_findings SET match_count = 0, record_count = 0, sample_record_ids = '{}', note = NULL WHERE app_slug = $1 AND table_id = $2 AND source = $3", &[&app, &table, &SOURCE])?;
+        let mut tx = c.transaction()?;
+        tx.execute("UPDATE content_findings SET match_count = 0, record_count = 0, sample_record_ids = '{}', note = NULL WHERE app_slug = $1 AND table_id = $2 AND source = $3", &[&app, &table, &SOURCE])?;
+        tx.execute(
+            "DELETE FROM content_finding_rows WHERE finding_id IN (SELECT id FROM content_findings WHERE app_slug = $1 AND table_id = $2 AND source = $3)",
+            &[&app, &table, &SOURCE],
+        )?;
+        tx.commit()?;
         Ok(())
     })
 }
@@ -160,20 +166,24 @@ pub fn review_batch(repo: &PostgresRepository, review: &Review, after: Option<&s
                     e.2.push(row.id.clone());
                 }
                 e.3 |= s.truncated;
+                e.4.push(row.id.clone());
             }
         }
-        for ((field, category), (matches, records, samples, truncated)) in &found {
+        for ((field, category), (matches, records, samples, truncated, all)) in &found {
             let note = truncated.then_some(TRUNCATED_NOTE);
-            tx.execute(
+            let finding: Uuid = tx.query_one(
                 "INSERT INTO content_findings (id, app_slug, table_id, field, detector_id, category, source, match_count, record_count, sample_record_ids, note) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
                  ON CONFLICT (app_slug, table_id, field, detector_id) DO UPDATE SET \
                     match_count = content_findings.match_count + EXCLUDED.match_count, \
                     record_count = content_findings.record_count + EXCLUDED.record_count, \
                     sample_record_ids = (SELECT COALESCE(array_agg(x), '{}') FROM (SELECT DISTINCT x FROM unnest(content_findings.sample_record_ids || EXCLUDED.sample_record_ids) AS x LIMIT 5) s), \
-                    note = COALESCE(EXCLUDED.note, content_findings.note), last_seen = NOW()",
+                    note = COALESCE(EXCLUDED.note, content_findings.note), last_seen = NOW() RETURNING id",
                 &[&Uuid::new_v4(), &app, &table, field, &detector_id(category), category, &SOURCE, matches, records, samples, &note],
-            )?;
+            )?
+            .get(0);
+            // Every row it matched, so confirming it can propose them all. A batch read again after a restart adds no id twice.
+            tx.execute("INSERT INTO content_finding_rows (finding_id, record_id) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING", &[&finding, all])?;
         }
         let last = rows.last().map(|r| format!("{}|{}", r.created_at, r.id));
         if let (Some(job), Some(l)) = (job, &last) {

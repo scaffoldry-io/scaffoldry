@@ -113,6 +113,12 @@ impl PostgresRepository {
         })
     }
 
+    /// How many shares a person holds or waits for.
+    pub fn live_row_shares_for(&self, grantee: &str) -> Result<i64, RepositoryError> {
+        let grantee = grantee.to_string();
+        self.with_client(move |c| Ok(shares::live_for(c, &grantee)?))
+    }
+
     pub fn due_row_shares(&self, now: &str, limit: i64) -> Result<Vec<Uuid>, RepositoryError> {
         let now = now.to_string();
         self.with_client(move |c| Ok(shares::due(c, &now, limit)?))

@@ -78,4 +78,14 @@ describe("a test run's trace", () => {
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(onTrace).toHaveBeenLastCalledWith(trace);
   });
+
+  it("says the flow would not run when its system user is refused before any step", async () => {
+    const reason = "system_user_not_granted: \"Open aid file\" has not been granted read on students";
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ trace: [], first_failure: { step: "", path: [], reason }, writes: 0 }) }) as unknown as typeof fetch;
+    render(<TestRunPanel flow={flow} onTrace={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Record id"), { target: { value: "rec-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run a test" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(`The flow would not run: ${reason}`);
+    expect(screen.getByRole("alert")).not.toHaveTextContent("Step");
+  });
 });

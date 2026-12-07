@@ -132,6 +132,9 @@ const SCHEMA_0125: &str = include_str!("../../scaffoldry-core/migrations/0125_re
 const SCHEMA_0126: &str = include_str!("../../scaffoldry-core/migrations/0126_system_users.sql");
 const SCHEMA_0127: &str = include_str!("../../scaffoldry-core/migrations/0127_flag_status.sql");
 const SCHEMA_0128: &str = include_str!("../../scaffoldry-core/migrations/0128_guard_checks_connections_first.sql");
+const SCHEMA_0129: &str = include_str!("../../scaffoldry-core/migrations/0129_content_finding_rows.sql");
+const SCHEMA_0130: &str = include_str!("../../scaffoldry-core/migrations/0130_lapse_reminders.sql");
+const SCHEMA_0131: &str = include_str!("../../scaffoldry-core/migrations/0131_label_change_timeline.sql");
 const SCHEMA_0098: &str = include_str!("../../scaffoldry-core/migrations/0098_flow_runs.sql");
 const SCHEMA_0069: &str = include_str!("../../scaffoldry-core/migrations/0069_grant_review.sql");
 const SCHEMA_0062: &str = include_str!("../../scaffoldry-core/migrations/0062_proposal_digest.sql");
@@ -1425,6 +1428,9 @@ impl PostgresRepository {
                             ("0126_system_users.sql", SCHEMA_0126),
                             ("0127_flag_status.sql", SCHEMA_0127),
                             ("0128_guard_checks_connections_first.sql", SCHEMA_0128),
+                            ("0129_content_finding_rows.sql", SCHEMA_0129),
+                            ("0130_lapse_reminders.sql", SCHEMA_0130),
+                            ("0131_label_change_timeline.sql", SCHEMA_0131),
                             ("0098_flow_runs.sql", SCHEMA_0098),
                         ];
 

@@ -24,7 +24,7 @@
     "audiences": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 4,
+      "maxItems": 5,
       "uniqueItems": true,
       "items": { "$ref": "#/$defs/audience" }
     },
@@ -32,7 +32,7 @@
       "type": "array",
       "minItems": 2,
       "items": { "$ref": "#/$defs/step" },
-      "description": "Dates are days before the effective date. Reminders, a final warning and a confirmation are not built yet, so the timeline holds the first notice and the day."
+      "description": "Dates are days before the effective date. The first notice goes when the steward approves the plan. A reminder goes a week before and a day before, to each person told before then. On the date each person told is told it took effect, and the stewards get a closing report with the counts (pilot readiness phase 6)."
     },
     "channels": {
       "type": "array",
@@ -48,7 +48,7 @@
       "required": ["id", "name", "count", "told"],
       "additionalProperties": false,
       "properties": {
-        "id": { "enum": ["lose_access", "owners", "stewards", "compliance"] },
+        "id": { "enum": ["lose_access", "owners", "stewards", "compliance", "automation_owners"], "description": "automation_owners are the owners of automations that hold a live grant on the dataset (pilot readiness phase 6)." },
         "name": { "type": "string", "minLength": 1, "maxLength": 128 },
         "count": { "type": "integer", "minimum": 0, "description": "How many people the audience holds when the plan is built." },
         "told": { "type": "string", "minLength": 1, "maxLength": 500, "description": "What the audience is told, in plain words. It holds no record value." }
@@ -59,7 +59,7 @@
       "required": ["action", "days_before"],
       "additionalProperties": false,
       "properties": {
-        "action": { "enum": ["first_notice", "effective"] },
+        "action": { "enum": ["first_notice", "reminder", "effective", "closing_report"] },
         "days_before": { "type": "integer", "minimum": 0 }
       }
     }

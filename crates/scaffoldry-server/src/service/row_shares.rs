@@ -250,6 +250,11 @@ fn protected_fields(row: &CatalogRow, fields: &[String], state: &SharedState) ->
         .collect()
 }
 
+/// The most shares one person may hold or wait for, from the setting `access.max_row_shares`. No setting is no limit.
+fn max_shares(state: &SharedState) -> Option<i64> {
+    state.settings.read().ok().and_then(|s| s.get("access.max_row_shares").and_then(Value::as_i64)).filter(|n| *n >= 1)
+}
+
 /// The longest share the setting allows, in days.
 fn max_days(state: &SharedState) -> i64 {
     crate::service::access_requests::max_days(state)
@@ -325,6 +330,12 @@ pub fn request(caller: &AuthUser, dataset: &str, body: &Value, state: &SharedSta
     let Some(kind) = tally.kind() else {
         return Ok((false, json!({ "stored": false, "kind": "default", "why": "This person already reads this, so a share is not needed. Nothing was stored and nothing changed." })));
     };
+    // The setting `access.max_row_shares` limits the shares one person holds or waits for (pilot readiness phase 6).
+    if let Some(most) = max_shares(state) {
+        if state.repository.live_row_shares_for(&ask.grantee.eppn).map_err(storage)? >= most {
+            return Err(ServiceError::Conflict(format!("This person already holds or waits for {most} shares, the most the setting allows. End or withdraw one first")));
+        }
+    }
     let justification = body.get("justification").and_then(Value::as_str).map(str::trim).unwrap_or("");
     if justification.is_empty() || justification.chars().count() > 500 {
         return Err(bad("This share goes beyond what the person reads now. It needs a justification of 1 to 500 characters"));
@@ -470,7 +481,10 @@ pub fn decide(caller: &AuthUser, id: &str, body: &Value, state: &SharedState) ->
         return match state.repository.close_row_share_request(share.id, "Declined", &caller.eppn, &reason, Some(ledger)).map_err(storage)? {
             Decided::Missing => Err(missing()),
             Decided::Not(s) => Err(ServiceError::Conflict(format!("This share is {}, so it cannot be decided now", s.to_lowercase()))),
-            Decided::Done => Ok(share_json(&state.repository.row_share(share.id).map_err(storage)?.ok_or_else(missing)?)),
+            Decided::Done => {
+                tell_decided(state, &share, &caller.eppn, false);
+                Ok(share_json(&state.repository.row_share(share.id).map_err(storage)?.ok_or_else(missing)?))
+            }
         };
     }
     let expires = parse_time(&share.expires_at).ok_or_else(|| ServiceError::Internal("The share has no date".to_string()))?;
@@ -491,7 +505,19 @@ pub fn decide(caller: &AuthUser, id: &str, body: &Value, state: &SharedState) ->
     match state.repository.approve_row_share(share.id, &caller.eppn, &reason, ledger).map_err(storage)? {
         Decided::Missing => Err(missing()),
         Decided::Not(s) => Err(ServiceError::Conflict(format!("This share is {}, so it cannot be decided now", s.to_lowercase()))),
-        Decided::Done => Ok(share_json(&state.repository.row_share(share.id).map_err(storage)?.ok_or_else(missing)?)),
+        Decided::Done => {
+            tell_decided(state, &share, &caller.eppn, true);
+            Ok(share_json(&state.repository.row_share(share.id).map_err(storage)?.ok_or_else(missing)?))
+        }
+    }
+}
+
+/// Tells the person who asked and the grantee that a share was decided (pilot readiness phase 6). The decision stands if the notice fails.
+fn tell_decided(state: &SharedState, share: &Share, by: &str, approved: bool) {
+    let people = vec![share.requested_by.to_lowercase(), share.grantee.to_lowercase()];
+    let notice = Notice::RowShareDecided { dataset: DatasetRef(share.dataset_id.clone()), rows: Count(u32::try_from(share.records.len()).unwrap_or(u32::MAX)), approved: Flag(approved) };
+    if let Err(e) = notify(state, &Recipients::People(people), Some(by), &notice) {
+        eprintln!("Warning: the people of row share {} could not be told it was decided: {e}", share.id);
     }
 }
 
@@ -538,10 +564,12 @@ fn end_one(state: &SharedState, id: Uuid) -> Result<bool, String> {
     Ok(matches!(state.repository.end_row_share(id, "Ended", None, "Reached its date", ledger).map_err(storage)?, Ended::Done))
 }
 
-/// Tells the owners of an ended share: the person who asked and the owners and admins of the app. A notice names the dataset and a count.
+/// Tells the people of an ended share: the person who asked, the grantee and the owners and admins of the app. A notice names the dataset
+/// and a count.
 fn tell_owners(state: &SharedState, share: &Share) -> Result<(), String> {
     let mut people: BTreeSet<String> = owners_of(&share.app_slug, state);
     people.insert(share.requested_by.to_lowercase());
+    people.insert(share.grantee.to_lowercase());
     let notice = Notice::RowShareEnded { dataset: DatasetRef(share.dataset_id.clone()), rows: Count(u32::try_from(share.records.len()).unwrap_or(u32::MAX)) };
     notify(state, &Recipients::People(people.into_iter().collect()), None, &notice).map_err(|e| e.to_string())?;
     state.repository.mark_row_share_notified(share.id).map_err(|e| e.to_string())
