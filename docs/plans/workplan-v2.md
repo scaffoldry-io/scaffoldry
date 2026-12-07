@@ -1,4 +1,6 @@
-# Workplan v2 — proposed
+# Workplan v2 — proposed (historical, folded into README.md)
+
+> **Status (2026-12-06):** Superseded. The Wave 1f reconciliation below was approved on 2026-11-19 and folded into [README.md](README.md) as rows 193 to 213. For current remaining work after `bulk-writes` phases 4 and 5, see [pilot-readiness.md](pilot-readiness.md) and Wave 5 in [README.md](README.md).
 
 ```
 Title:  One workplan that joins the new design notes to the existing briefs and the architecture.

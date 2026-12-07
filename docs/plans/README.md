@@ -1,12 +1,12 @@
 # Gemini workplan
 
-Thirty-eight briefs and one master. One phase per session. Do not start the next phase until the current phase's tests pass. Paste the prompt at the bottom of the brief you are in.
+Forty-four briefs and assessments, plus one master brief. One phase per session. Do not start the next phase until the current phase's tests pass. Paste the prompt at the bottom of the brief you are in.
 
 [capability-roadmap.md](capability-roadmap.md) explains why the newer briefs exist and what they change in the older ones. Read it first.
 
 Scaffoldry is MCP-first. People build apps directly from the AI tools they already use (a desktop AI app, Claude Code, Codex) through the MCP server, signed in as themselves. The web desk is a second client of the same service layer. Read "Decisions already made" in [foundation.md](foundation.md) before any session.
 
-The foundation comes first. It adds almost no feature. Several routes do not check the caller today, and several writes never reach PostgreSQL. Feature work on top of that is wasted.
+**Current status (reviewed 2026-12-06 on `main` `6756266`):** 216 of 218 numbered rows are completed (8 of those in Wave 1f are completed in part). Two numbered rows remain open: row 217 (`bulk-writes` phase 4, in progress on draft PR #303) and row 218 (`bulk-writes` phase 5). The next proposed wave of work is in **Wave 5 — pilot readiness** below and in [pilot-readiness.md](pilot-readiness.md).
 
 ### Wave 0 — honest and safe
 
@@ -115,9 +115,9 @@ Added after the click-through in [clickthrough-findings.md](clickthrough-finding
 | 1c-5 | [position-roles.md](position-roles.md) | 2a | A position, group, unit, or person can be granted one app, not only a whole workspace. An app-only member finds the app in My apps, and can pin it | **COMPLETED**. Pins are per browser |
 | 1c-6 | [position-roles.md](position-roles.md) | 3 | An admin lists every direct person grant, and which grants are app-scoped. A reason on a direct grant is optional | **COMPLETED** for the API. A desk screen and a desk reason field are not done |
 
-Proposed order for the next work: [workplan-v2.md](workplan-v2.md). It joins the design notes to the briefs in this file. The design notes are [data-layer.md](data-layer.md), [mcp-guidance.md](mcp-guidance.md), and [position-roles.md](position-roles.md). Rows labelled `1f-n` below come from them. Johann approved them on 2026-11-19. The build agent reads only rows with a number in the first column. A `1f-n` row gets a number once its brief gives it a plain phase number.
+The reconciliation order in [workplan-v2.md](workplan-v2.md) joined the design notes ([data-layer.md](data-layer.md), [mcp-guidance.md](mcp-guidance.md), and [position-roles.md](position-roles.md)) to the briefs in this file. Johann approved Wave 1f on 2026-11-19, and rows `1f-1` to `1f-11` were scheduled below as rows 193 to 213. The build agent reads only rows with a number in the first column. A labelled row is skipped by `next-phase.py` until approved and numbered.
 
-Rows 1c-2 and 1c-3 need a new phase written in their brief. `live-data.md` phase 3 already removes the record arrays from `PublishedAppView.tsx`, so 1c-1 is written. Found by the UI audit (`docs/ui-review.md`), not yet fixed:
+Rows 1c-2 and 1c-3 added follow-up work after phase 3 (`1c-3` finishes in Wave 5 row `5-10`). Found by the UI audit (`docs/ui-review.md`), fixed below:
 
 | Row | What is wrong | What is true after the fix |
 | --- | --- | --- |
@@ -187,7 +187,7 @@ The rest of the access model, then the rules behind a decision and who decides. 
 
 ### Wave 1f — the data layer, the catalog, and MCP guidance
 
-Approved by Johann on 2026-11-19. Rows 1f-1, 1f-2 and 1f-6 are scheduled as rows 193 to 197, after row 192. The rest need a numbered phase in their brief first. These rows come from `data-layer.md` and `mcp-guidance.md`. Their order is in [workplan-v2.md](workplan-v2.md). A row with a label in the first column is skipped by `next-phase.py`. They sit on the access model (Waves 1d and 1e), which is complete.
+Approved by Johann on 2026-11-19. All rows `1f-1` to `1f-11` are scheduled below as rows 193 to 213 and built (or built in part). Remaining Wave 1f UI, boundary, and workflow gaps are proposed in Wave 5 ([pilot-readiness.md](pilot-readiness.md)). A row with a label in the first column is skipped by `next-phase.py`.
 
 | Order | Brief | Phase | What is true after it | Status |
 | --- | --- | --- | --- | --- |
@@ -356,12 +356,31 @@ Johann said "keep going" on 2026-11-26. The keys and catalog rows now have plain
 | 214 | [bulk-writes.md](bulk-writes.md) | 1 | `million_writes` times every bulk job at 1,000,000 rows in a release build, and checks each row is changed once | **COMPLETED**: two CI jobs measure every bulk job. Convert runs 396 rows a second (about 42 minutes for a million), recalculate 693, index build 1,331, re-tag 2,569, import 679. Each row is changed once, a killed job finishes with no row twice, and two defects are printed: import writes no index rows, and the retention job ran twice. Details in `docs/measurements/bulk-writes.md` |
 | 215 | [bulk-writes.md](bulk-writes.md) | 2 | Bulk jobs write a batch in a few statements through `scaffoldry_data::records::save_batch` | **COMPLETED**: convert, recalculate and import write a page in a few statements, and write index rows only for fields that changed. Convert runs 4,480 rows a second (396 before), recalculate 4,502 (693), import 3,437 (679). Import now writes index rows and formula values. The index build and the flag job were already set-based. Left: the retention job (defect 2), two other conversion jobs, a person's delete, and the limits of phase 3. Details in `docs/measurements/bulk-writes.md` |
 | 216 | [bulk-writes.md](bulk-writes.md) | 3 | The index build and the flag job write a page in a few statements, and `million_writes` writes only through the API | **COMPLETED**: both jobs page through the paging index. The index build runs 11,003 rows a second (1,396 before) and the flag job 5,993 (2,805). The label routes queue the flag job and return in under 11 ms (138 s before), and a table that is behind reads as protected. `million_writes` loads and changes rows only through the API. Left for phase 4: slow batches, convert and recalculate at about 3,200 rows a second on imported rows, and a person's update p95 of 111.7 ms. Details in `docs/measurements/bulk-writes.md` |
-| 217 | [bulk-writes.md](bulk-writes.md) | 4 | The approved limits are enforced in `million_writes` | Not started |
+| 217 | [bulk-writes.md](bulk-writes.md) | 4 | The approved limits are enforced in `million_writes` | In progress (PR #303) |
 | 218 | [bulk-writes.md](bulk-writes.md) | 5 | A person changes one field on many rows in one action, as a job that can be undone | Not started |
 
 `mcp-guidance.md` phase 5 (tools listed by access) is covered by `mcp-toolsets.md` and the existing `tools/list` filters, so it has no row. The 1f table above maps to these rows.
 
-Foundation phases 10 and 11 depend on nothing after phase 9. Run them earlier if a pilot date appears.
+### Wave 5 — pilot readiness (proposed)
+
+Proposed on 2026-12-06 in [pilot-readiness.md](pilot-readiness.md) after reviewing the live codebase on `main` (`6756266`). Rows are labelled `5-1` to `5-12` so `next-phase.py` skips them until Johann approves and numbers them. Unblocked work comes first (`5-1` to `5-8`) because `next-phase.py available` stops scanning at any `Needs` row. Once Johann chooses the pilot identity provider, move `5-9` (browser OIDC sign-in) to the front of this wave.
+
+| Order | Brief | Phase | What is true after it | Status |
+| --- | --- | --- | --- | --- |
+| 5-1 | [pilot-readiness.md](pilot-readiness.md) | 1 | `ImportWizard.tsx` calls the server import routes (dry run, rejected rows, `preset: "other_tool"`). Studio removes or honestly labels non-saving fields. Kanban, calendar, gallery, delete, and link fields pass browser checks against real rows | Proposed |
+| 5-2 | [pilot-readiness.md](pilot-readiness.md) | 2a | The 17 job, service, and auxiliary files in `DATA_DOOR_ALLOWED` move their guarded-table SQL into `crates/scaffoldry-data`. `DATA_DOOR_ALLOWED` shrinks from 21 to 4 | Proposed |
+| 5-3 | [pilot-readiness.md](pilot-readiness.md) | 2b | The last 4 core query and scope files move into `crates/scaffoldry-data`. `DATA_DOOR_ALLOWED` is empty and CI enforces one data door across the whole codebase | Proposed |
+| 5-4 | [pilot-readiness.md](pilot-readiness.md) | 3 | Row shares and audience fields apply on exports, offset lists, and app-wide lists. `access_review` and `explain` include label gates and audience grants. `purge.rs` expires snapshots (skipping held apps) and cleans `record_audience` on field strip and restore | Proposed |
+| 5-5 | [pilot-readiness.md](pilot-readiness.md) | 4 | Desk screens exist for dataset discoverability, `steward_position`, `request_fields`, label floors, row tags, category requirements, label-change evaluations (lock-outs first), steward decisions, communications plans, exceptions, and `upcoming_changes` banners | Proposed |
+| 5-6 | [pilot-readiness.md](pilot-readiness.md) | 5 | Desk screens exist for row-share requests and approvals, live shares, pending unit audience acceptance, person condition dates, and flow system-user grants | Proposed |
+| 5-7 | [pilot-readiness.md](pilot-readiness.md) | 6 | Review findings store every matching row id. A job applies held `new_work_only` label changes when open work ends. Scheduled reminders, closing reports, share decision and expiry notices, condition lapse reminders, and automation lapse alerts run end to end. Flow dry runs check grants | Proposed |
+| 5-8 | [pilot-readiness.md](pilot-readiness.md) | 7 | Tested PostgreSQL backup/restore runbook with ledger chain verification and measured RTO. Structured JSON logs and latency metrics. Delegated authority matrix starting templates. `docs/ARCHITECTURE.md` Section 8 and `docs/operations/playtest-gcp.md` synced with shipped code | Proposed |
+| 5-9 | [pilot-readiness.md](pilot-readiness.md) | 8 | Browser OIDC Authorization Code + PKCE sign-in works against the pilot identity provider, keeping `setup-token` for bootstrap. Needs Johann's decision on the pilot identity provider | Proposed (decision-gated) |
+| 5-10 | [pilot-readiness.md](pilot-readiness.md) | 9 | Built-in `INITIAL_*` lists and client-side demo personas are removed from `AdminDesk.tsx`, and the `FALLBACK_ALLOWED` exemption is deleted from `no-built-in-sample-data.test.ts` (completes `1c-3`). Needs Johann's decision on removing built-in demo people | Proposed (decision-gated) |
+| 5-11 | [pilot-readiness.md](pilot-readiness.md) | 10 | App dataset grants (two-identity check), narrowed app review for non-data changes, steward hierarchy with deputies and cross-unit read visibility (`data-layer.md` phases 4, 7, and 8), and optional system-user mandate for all flows. Needs Johann's decision on flow mandate and phases 4, 7, and 8 | Proposed (decision-gated) |
+| 5-12 | [pilot-readiness.md](pilot-readiness.md) | 11 | Full-institution portable export with offline ledger verification. MCP tool for AI review findings (`governance` toolset) and template tools within toolset budgets. Needs Johann's decisions on export format and MCP template tools | Proposed (decision-gated) |
+
+Not scheduled (deliberately deferred until a pilot asks): Kubernetes cluster management (the server is already stateless and container-ready), OpenUI Lang declarative pages ([declarative-pages.md](declarative-pages.md)), multi-institution single-database hosting, expedited urgent label changes (`data-layer.md` phase 6c), standing share policies, external collaborators, extra unit tags, and Git export of app definitions.
 
 Migrations. Each phase takes the next free number on `main` and names its file by a slug, as its brief does: `*_delegations.sql` means "the next free number, then `_delegations.sql`". A brief names the shipped file once it exists. `governance/scripts/check-migrations.py` fails when two files share a number or a file is not registered. When two branches take the same number, the second to merge renumbers its file.
 
@@ -465,21 +484,22 @@ Open decisions. These are Johann's. Do not settle them in a session.
 
 | Decision | Until decided |
 | --- | --- |
-| Browser redirect to the identity provider, and which provider the first pilot uses | The desk signs in with a pasted token |
-| What the Cloud Run demo becomes once one image needs PostgreSQL | `deploy.yml` and `Dockerfile.web` are not touched |
+| Browser redirect to the identity provider, and which provider the first pilot uses | The desk signs in with a pasted token (blocks Wave 5 row `5-9`) |
+| What the Cloud Run demo becomes once one image needs PostgreSQL | `deploy.yml` and `Dockerfile.web` are not touched. `playtest.yml` deploys a throwaway single-instance Cloud Run playtest |
 | Git export of app definitions and of the ledger head hash | Not built |
-| The crate still waiting in the master brief: a PostgreSQL TLS connector | A phase that needs it stops until Johann says yes and the license audit passes |
 | Adding `axe-core` (MPL-2.0) as a dev-only test dependency | Not added. Accessibility is tested with role, name, and keyboard tests |
 | Running ClamAV as a separate daemon for upload scanning | Files show as not scanned. An operator can require a scanner |
 | SP 800-171 Rev 2 in OSCAL, which CMMC Level 2 cites. NIST publishes only Rev 3 | The catalog is `sp800-171r3`. It is not a CMMC mapping |
-| MCP tools for templates (`list_templates`, `instantiate_template`). The tool list has about 10 bytes of room under its 24,000-byte budget, so a tool needs either shorter descriptions elsewhere or a higher budget with a stated reason | Templates are reachable through REST and the desk. No MCP tool |
-| Snapshot expiry. Snapshots carry `expires_at` and nothing purges them. Retention (`purge.rs`) and legal holds (`is_held`) now exist, so the expiry can be one more path in `purge.rs` that skips a held app's snapshots. No brief phase asks for it yet | Snapshots are kept until someone removes them. `import-export.md` phase 5 test 5 is not built |
-| The import wizard offering `This file came from another tool`. The desk's `ImportWizard` reads and checks the file in the browser and never calls the server's import routes, so the preset (`preset: "other_tool"` in the import mapping) has no screen. The wizard must move onto the server import flow first | The preset is reachable through the import routes. The wizard does not offer it |
+| MCP tools for templates (`list_templates`, `instantiate_template`). Per-toolset limits now apply (`build` has 229 bytes free of 6,200, `governance` has 723 free of 5,000), so adding both needs shorter descriptions in `build` or a raised toolset limit within the 24,000-byte agent cap | Templates are reachable through REST and the desk. No MCP tool (blocks part of Wave 5 row `5-12`) |
+| Snapshot expiry. Snapshots carry `expires_at` and nothing purges them yet | Proposed for Wave 5 row `5-4` in `purge.rs`, skipping held apps |
+| The import wizard offering `This file came from another tool` (`preset: "other_tool"`). `ImportWizard.tsx` runs in the browser and makes 0 calls to server import routes | Proposed for Wave 5 row `5-1` |
 | Where the master key file for the secrets store is kept, and who holds it | Secrets routes answer `master_key_missing` |
 | The retention numbers and the records officer who owns them | Placeholders, and a banner until real ones are set |
-| Whether Scaffoldry is also offered as a hosted service, and whether that is one stack for each institution | Self-hosting stays supported. Nothing assumes more than one institution in a database. `stateless-server.md` removes the one thing that blocks a second instance |
-| A full export of one institution in documented formats, and whether process definitions are also exported as BPMN XML | Exports are per app and capped. Not built |
+| Whether Scaffoldry is also offered as a hosted service, and whether that is one stack for each institution | Self-hosting stays supported. Nothing assumes more than one institution in a database. `stateless-server.md` already allows multiple server instances |
+| A full export of one institution in documented formats, and whether process definitions are also exported as BPMN XML | Exports are per app and capped (blocks Wave 5 row `5-12`) |
 | Who holds the positions the first matrix names, such as a privacy officer | The matrix has no rows and behaves as the platform does today |
-| Whether the license audit should keep accepting `cc0-1.0`, `python-2.0` and `unlicense`, which the written policy does not list | The audit accepts them |
-| Whether the desk keeps its built-in demo people (the sign-in list, the Impersonation Hub, and the mock workspaces with their collaborators), or starts signed out and takes every person from the server | They stay. They grant nothing, because the server checks every request. Real impersonation is Admin, People. Removing them touches about 50 test sites in 13 files and the desk's mock data, so it is its own phase |
-| What an imported bundle does with its sample records and its saved views, and whether bundles are compressed with `flate2` | Sample records are exported (at most 5,000, sensitive fields removed) and checked on import, but not loaded. Saved views travel as manifest views inside the proposal. `flate2` is not added: sample data stays inside the document. A webhook arrives off, and its `webhook_host` check waits for `integrations.md` phase 4 |
+| Whether the desk keeps its built-in demo people (the sign-in list, the Impersonation Hub, and the mock workspaces with their collaborators), or starts signed out and takes every person from the server | They stay. They grant nothing, because the server checks every request. Real impersonation is Admin, People. Removing them touches 50 `AdminDesk` test references in 17 files (blocks Wave 5 row `5-10`) |
+| What an imported bundle does with its sample records and its saved views, and whether bundles are compressed with `flate2` | Sample records are exported (at most 5,000, sensitive fields removed) and checked on import, but not loaded. Saved views travel as manifest views inside the proposal. `flate2` is not added: sample data stays inside the document. A webhook arrives off, and `webhook_host` is checked at proposal time (`service/proposals.rs`) |
+| Requiring automation system users for every existing flow, and scheduling `data-layer.md` phases 4, 7, and 8 | Existing flows keep running on derived grants unless opted in as a system user (blocks Wave 5 row `5-11`) |
+| Deferred data-layer rules: expedited urgent label changes (`data-layer.md` phase 6c), extra unit tags for joint appointments, and automation no-write-down strictness (`phase 9b`) | Deferred. Suspend covers emergencies, row shares cover one-off cross-unit sharing |
+| Declarative pages with OpenUI Lang (`declarative-pages.md`, three decisions) | Deferred per assessment. Agents can still use bundle pages or outside apps |
