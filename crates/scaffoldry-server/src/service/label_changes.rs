@@ -297,7 +297,7 @@ pub fn propose(caller: &AuthUser, dataset: &str, body: &Value, state: &SharedSta
 }
 
 /// Confirming a review finding (data layer phase 5 found it, phase 6 acts on it). The finding is confirmed and a proposal is made in one
-/// transaction. The proposal tags the rows the finding names, which are its sample rows. It applies nothing.
+/// transaction. The proposal tags every row the finding matched (pilot readiness phase 6), not only the samples it shows. It applies nothing.
 pub fn from_finding(caller: &AuthUser, finding: &Value, reason: &str, state: &SharedState) -> Result<Value, ServiceError> {
     let text = |k: &str| finding[k].as_str().unwrap_or("").to_string();
     let (app, table, category, field) = (text("app_slug"), text("table_id"), text("category"), text("field"));
@@ -307,7 +307,11 @@ pub fn from_finding(caller: &AuthUser, finding: &Value, reason: &str, state: &Sh
     if !state.sensitivity_categories().iter().any(|c| c.id == category) {
         return Err(ServiceError::Conflict("The category is no longer one of this organization's. Dismiss the finding".to_string()));
     }
-    let named: Vec<String> = finding["sample_record_ids"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    // Every row the review matched, and the samples it shows, which a finding made before the rows were kept has alone.
+    let mut named: Vec<String> = finding["sample_record_ids"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    named.extend(state.repository.finding_rows(id).map_err(storage)?);
+    named.sort();
+    named.dedup();
     let mut live: Vec<String> = state.repository.label_rows(&app, &table, named).map_err(storage)?.into_iter().map(|(id, _, _)| id).collect();
     live.sort();
     if live.is_empty() {
