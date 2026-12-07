@@ -475,3 +475,26 @@ async fn a_review_of_two_hundred_thousand_rows_stays_inside_the_scan_budgets() {
     assert!(ids_of(&found[0]).len() <= 5, "a few ids and no more");
     assert!(!everything_stored(&w).contains(SSN));
 }
+
+// 7. Pilot readiness phase 6: a finding keeps the id of every row it matched, not only the five it shows. Confirming it proposes every
+// one of them. It proposed the five samples, so twenty rows with the same content stayed untagged.
+#[tokio::test(flavor = "multi_thread")]
+async fn confirming_a_finding_over_twenty_five_rows_proposes_all_twenty_five() {
+    let w = world().await;
+    let mut hits: Vec<String> = (1..=25).map(|n| put(&w, n, &format!("ssn {SSN}"), Some(w.chemistry), &[])).collect();
+    put(&w, 26, "nothing here", Some(w.chemistry), &[]);
+    review(&w).await;
+    let found = reviewed(&w, &w.admin).await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["record_count"], 25);
+    assert!(ids_of(&found[0]).len() <= 5, "the finding still shows a few ids and no more");
+    let finding = found[0]["id"].as_str().unwrap().to_string();
+    let (s, b) = rest(&w.app, "POST", &format!("/api/v1/admin/content-findings/{finding}/decide"), &w.compliance, Some(json!({ "decision": "confirm", "reason": "These are SSNs" }))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let change: Uuid = b["change_id"].as_str().expect("a proposal").parse().unwrap();
+    let spec: Value = w.db.run(move |c| c.query_one("SELECT spec FROM label_changes WHERE id = $1", &[&change]).unwrap().get(0));
+    let mut proposed: Vec<String> = spec["records"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    proposed.sort();
+    hits.sort();
+    assert_eq!(proposed, hits, "the proposal names every row the review matched");
+}

@@ -69,3 +69,24 @@ class LabelChangePlanSchema(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LabelChangePlanTimeline(unittest.TestCase):
+    """Pilot readiness phase 6: reminders, a closing report and the owners of automations are part of a plan."""
+
+    def test_a_plan_with_reminders_a_report_and_automation_owners_passes(self):
+        doc = json.loads(json.dumps(GOOD))
+        doc["audiences"].append({"id": "automation_owners", "name": "Owners of automations that read it", "count": 1, "told": "An automation you own reads this dataset."})
+        doc["timeline"] = [
+            {"action": "first_notice", "days_before": 33},
+            {"action": "reminder", "days_before": 7},
+            {"action": "reminder", "days_before": 1},
+            {"action": "effective", "days_before": 0},
+            {"action": "closing_report", "days_before": 0},
+        ]
+        self.assertEqual(errors(PLAN, doc), [])
+
+    def test_an_unknown_step_is_refused(self):
+        doc = json.loads(json.dumps(GOOD))
+        doc["timeline"].append({"action": "acknowledge", "days_before": 3})
+        self.assertNotEqual(errors(PLAN, doc), [])

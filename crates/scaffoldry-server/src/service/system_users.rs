@@ -205,6 +205,15 @@ fn principal_of(su: &SystemUser) -> AuthUser {
 /// Decides whether a flow may run now. The review dates are compared by the database's clock on this call, so a grant stops reaching
 /// anything on its date and no job is needed. A run that finds a grant lapsed is refused, and the owner is told once.
 pub fn admit(state: &SharedState, rule: &AutomationRule) -> Admission {
+    admission(state, rule, true)
+}
+
+/// Decides as `admit` does and tells nobody: for a dry run, which must send nothing (pilot readiness phase 6).
+pub fn check(state: &SharedState, rule: &AutomationRule) -> Admission {
+    admission(state, rule, false)
+}
+
+fn admission(state: &SharedState, rule: &AutomationRule, tell: bool) -> Admission {
     let su = match state.repository.system_user(&rule.id) {
         Ok(Some(su)) => su,
         Ok(None) => return Admission::Open,
@@ -221,7 +230,9 @@ pub fn admit(state: &SharedState, rule: &AutomationRule) -> Admission {
     }
     let ended: Vec<&Need> = missing.iter().filter(|n| lapsed.contains(n)).collect();
     if !ended.is_empty() {
-        tell_owner(state, &su);
+        if tell {
+            tell_owner(state, &su);
+        }
         return Admission::Refused(format!(
             "system_user_lapsed: the access of \"{}\" to {} reached its review date, so the flow did not run. Its owner is told. It stays stopped until someone who holds that access approves a grant with a new date",
             su.name,
@@ -236,10 +247,23 @@ pub fn admit(state: &SharedState, rule: &AutomationRule) -> Admission {
     ))
 }
 
+/// Who is told about a system user: the people who hold its owner now, or the owners and admins of the flow's workspace when nobody does.
+pub(crate) fn owners_of(state: &SharedState, su: &SystemUser) -> Recipients {
+    let people = members::people_of_key(&su.owner, state);
+    if !people.is_empty() {
+        return Recipients::People(people);
+    }
+    let workspace = state.engine.read().ok().and_then(|e| e.resolve_by_slug(&su.app_slug).and_then(|m| m.workspace_id.clone()));
+    match workspace {
+        Some(workspace) => Recipients::Workspace { workspace, roles: vec!["owner".to_string(), "admin".to_string()] },
+        None => Recipients::People(Vec::new()),
+    }
+}
+
 /// Tells the owner that grants lapsed. The lapse is claimed first, in one statement, so two runs cannot both send it, and a claim whose
 /// alert failed is given back so the next run tries again. A position or a group is read now, so the alert follows the seat. When
 /// nobody holds it, the owners and admins of the flow's workspace are told.
-fn tell_owner(state: &SharedState, su: &SystemUser) {
+pub(crate) fn tell_owner(state: &SharedState, su: &SystemUser) {
     let datasets: Vec<String> = match state.repository.claim_lapse_alerts(&su.flow_id) {
         Ok(d) => d.into_iter().collect::<BTreeSet<_>>().into_iter().collect(),
         Err(e) => {
@@ -249,17 +273,7 @@ fn tell_owner(state: &SharedState, su: &SystemUser) {
     };
     let Some(first) = datasets.first() else { return };
     let notice = Notice::SystemGrantLapsed { dataset: DatasetRef(first.clone()), others: Count(u32::try_from(datasets.len() - 1).unwrap_or(u32::MAX)) };
-    let people = members::people_of_key(&su.owner, state);
-    let to = if people.is_empty() {
-        let workspace = state.engine.read().ok().and_then(|e| e.resolve_by_slug(&su.app_slug).and_then(|m| m.workspace_id.clone()));
-        match workspace {
-            Some(workspace) => Recipients::Workspace { workspace, roles: vec!["owner".to_string(), "admin".to_string()] },
-            None => Recipients::People(Vec::new()),
-        }
-    } else {
-        Recipients::People(people)
-    };
-    if let Err(e) = notify(state, &to, None, &notice) {
+    if let Err(e) = notify(state, &owners_of(state, su), None, &notice) {
         eprintln!("Warning: the owner of {} could not be told its grants lapsed: {e}", su.flow_id);
         let _ = state.repository.release_lapse_alerts(&su.flow_id);
     }

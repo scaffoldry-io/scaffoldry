@@ -153,6 +153,65 @@ impl PostgresRepository {
         })
     }
 
+    /// Scheduled changes with an approved plan whose date is within `days` of `now`.
+    pub fn label_changes_coming(&self, now: &str, days: i32) -> Result<Vec<(Uuid, String, chrono::DateTime<chrono::Utc>)>, RepositoryError> {
+        let now = now.to_string();
+        let rows = self.with_client(move |c| Ok(changes::coming(c, &now, days)?))?;
+        Ok(rows.into_iter().map(|(id, ds, at)| (id, ds, chrono::DateTime::<chrono::Utc>::from(at))).collect())
+    }
+
+    /// The people told of a change before `told_before` who were not reminded at step `step` or a later one.
+    pub fn label_to_remind(&self, change: Uuid, step: i32, told_before: chrono::DateTime<chrono::Utc>) -> Result<Vec<Told>, RepositoryError> {
+        self.with_client(move |c| {
+            Ok(c.query(
+                "SELECT person, audiences FROM label_change_audience WHERE change_id = $1 AND notified_at IS NOT NULL AND notified_at < $3 \
+                 AND (reminded_days IS NULL OR reminded_days > $2) ORDER BY person",
+                &[&change, &step, &told_before],
+            )?
+            .iter()
+            .map(|r| Told { person: r.get(0), audiences: r.get(1) })
+            .collect())
+        })
+    }
+
+    /// Records a reminder at step `step` for one person.
+    pub fn label_mark_reminded(&self, change: Uuid, person: &str, step: i32) -> Result<(), RepositoryError> {
+        let person = person.to_string();
+        self.with_client(move |c| {
+            c.execute("UPDATE label_change_audience SET reminded_days = $3 WHERE change_id = $1 AND person = lower($2)", &[&change, &person, &step])?;
+            Ok(())
+        })
+    }
+
+    /// Applied changes whose closing report was not sent.
+    pub fn label_changes_unreported(&self, limit: i64) -> Result<Vec<(Uuid, String)>, RepositoryError> {
+        self.with_client(move |c| Ok(changes::unreported(c, limit)?))
+    }
+
+    /// The people told of a change who were not told it took effect.
+    pub fn label_unapplied_notices(&self, change: Uuid) -> Result<Vec<Told>, RepositoryError> {
+        self.with_client(move |c| {
+            Ok(c.query("SELECT person, audiences FROM label_change_audience WHERE change_id = $1 AND notified_at IS NOT NULL AND applied_notified_at IS NULL ORDER BY person", &[&change])?
+                .iter()
+                .map(|r| Told { person: r.get(0), audiences: r.get(1) })
+                .collect())
+        })
+    }
+
+    /// Records the notice on the date for one person.
+    pub fn label_mark_applied_notified(&self, change: Uuid, person: &str) -> Result<(), RepositoryError> {
+        let person = person.to_string();
+        self.with_client(move |c| {
+            c.execute("UPDATE label_change_audience SET applied_notified_at = NOW() WHERE change_id = $1 AND person = lower($2)", &[&change, &person])?;
+            Ok(())
+        })
+    }
+
+    /// Records that the closing report was sent.
+    pub fn label_mark_reported(&self, change: Uuid) -> Result<(), RepositoryError> {
+        self.with_client(move |c| Ok(changes::mark_reported(c, change)?))
+    }
+
     /// The people who were told of a change and not yet told it was withdrawn.
     pub fn label_unwithdrawn(&self, change: Uuid) -> Result<Vec<String>, RepositoryError> {
         self.with_client(move |c| {
@@ -325,6 +384,11 @@ impl PostgresRepository {
     pub fn due_label_changes(&self, now: &str, limit: i64) -> Result<Vec<Uuid>, RepositoryError> {
         let now = now.to_string();
         self.with_client(move |c| Ok(changes::due(c, &now, limit)?))
+    }
+
+    /// Changes approved and held for new work only.
+    pub fn held_label_changes(&self, limit: i64) -> Result<Vec<Uuid>, RepositoryError> {
+        self.with_client(move |c| Ok(changes::held(c, limit)?))
     }
 
     /// Whether another row of the table already carries one of these tags.

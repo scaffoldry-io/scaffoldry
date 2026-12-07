@@ -116,6 +116,38 @@ impl PostgresRepository {
 
     /// Sets a condition's last day, or clears it with `None`, and records who, the owner and the source beside it. The change and its ledger
     /// entry commit together. `None` when the person is not in the directory. Returns the conditions as they are now.
+    /// The conditions whose last day is on or before `last`, and not earlier than `first`: `(person, condition, last day)`. Pilot readiness
+    /// phase 6 reminds the people they belong to.
+    pub fn conditions_ending(&self, first: chrono::NaiveDate, last: chrono::NaiveDate) -> Result<Vec<(String, String, chrono::NaiveDate)>, RepositoryError> {
+        self.with_client(move |c| {
+            Ok(c.query(
+                "SELECT lower(p.eppn), e.key, e.value::date FROM persons p, jsonb_each_text(p.conditions) e \
+                 WHERE e.value ~ '^\\d{4}-\\d{2}-\\d{2}$' AND e.value::date BETWEEN $1 AND $2 ORDER BY 1, 2",
+                &[&first, &last],
+            )?
+            .iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2)))
+            .collect())
+        })
+    }
+
+    /// Claims one notice about one date of a condition. False when it was sent already.
+    pub fn claim_condition_notice(&self, eppn: &str, id: &str, until: chrono::NaiveDate, kind: &str) -> Result<bool, RepositoryError> {
+        let (eppn, id, kind) = (eppn.to_string(), id.to_string(), kind.to_string());
+        self.with_client(move |c| {
+            Ok(c.execute("INSERT INTO condition_notices (eppn, condition_id, until, kind) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING", &[&eppn, &id, &until, &kind])? == 1)
+        })
+    }
+
+    /// Gives back a claimed notice that could not be sent.
+    pub fn release_condition_notice(&self, eppn: &str, id: &str, until: chrono::NaiveDate, kind: &str) -> Result<(), RepositoryError> {
+        let (eppn, id, kind) = (eppn.to_string(), id.to_string(), kind.to_string());
+        self.with_client(move |c| {
+            c.execute("DELETE FROM condition_notices WHERE eppn = $1 AND condition_id = $2 AND until = $3 AND kind = $4", &[&eppn, &id, &until, &kind])?;
+            Ok(())
+        })
+    }
+
     pub fn set_condition(&self, eppn: &str, id: &str, until: Option<&str>, source: Value, ledger: impl FnOnce(Option<&str>) -> AppendDecisionParams + Send + 'static) -> Result<Option<Conditions>, RepositoryError> {
         let (eppn, id, until) = (eppn.to_string(), id.to_string(), until.map(str::to_string));
         self.with_client(move |c| {

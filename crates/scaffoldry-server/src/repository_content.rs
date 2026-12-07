@@ -91,6 +91,11 @@ impl PostgresRepository {
         self.with_client(move |c| Ok(c.query_opt(&format!("SELECT {FINDING_COLUMNS} FROM content_findings WHERE id = $1"), &[&id])?.map(|r| finding_json(&r))))
     }
 
+    /// The id of every row a review finding matched, in order.
+    pub fn finding_rows(&self, id: Uuid) -> Result<Vec<String>, RepositoryError> {
+        self.with_client(move |c| Ok(c.query("SELECT record_id FROM content_finding_rows WHERE finding_id = $1 ORDER BY record_id", &[&id])?.iter().map(|r| r.get(0)).collect()))
+    }
+
     /// Decides an open finding. A confirm puts the category on the field's label and marks the stored flags of its table as stale, in the same
     /// transaction, and queues the job that sets them again. A finding decided already is left alone.
     #[allow(clippy::too_many_arguments)]

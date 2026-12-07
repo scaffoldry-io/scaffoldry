@@ -761,6 +761,22 @@ pub fn test_run(
         system_user: None,
     };
     let mut out = TestRun { trace: Vec::new(), first_failure: None, writes: 0 };
+    // Pilot readiness phase 6: a dry run reads as the system user a real run reads as, and stops where a real run is refused. It tells
+    // nobody. The refusal belongs to no step, so it names none.
+    let refused = match crate::service::system_users::check(state, rule) {
+        crate::service::system_users::Admission::Refused(why) => Some(why),
+        crate::service::system_users::Admission::Gated(u) => {
+            run.system_user = Some(*u);
+            (trigger.is_some() && !run.admitted(&run.trigger.app_slug, &run.trigger_table, &run.trigger))
+                .then(|| "system_user_category: the record that started the run is in a category the automation's system user does not hold, so it would not run".to_string())
+        }
+        crate::service::system_users::Admission::Open => None,
+    };
+    if let Some(reason) = refused {
+        skip_all(&rule.steps, &[], &mut out.trace);
+        out.first_failure = Some((String::new(), Vec::new(), reason));
+        return out;
+    }
     if let Err((step, path, reason)) = dry_steps(&mut run, &rule.steps, &[], outcomes, approvers, &mut out.trace) {
         out.trace.push(TraceStep { step: step.clone(), path: path.clone(), outcome: "failed", sentence: reason.clone(), approvers: None, records: None });
         out.first_failure = Some((step, path, reason));
