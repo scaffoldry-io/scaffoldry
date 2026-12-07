@@ -7,6 +7,23 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-scaffoldry}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scaffoldry_dev_password}
       POSTGRES_DB: ${POSTGRES_DB:-scaffoldry}
+    # Settings for apps of a million records. The stock settings give the database 128 MB of cache and force a checkpoint after
+    # every 1 GB of log. A bulk job writes 8 to 12 KB of log a row, so a checkpoint came every 9 to 15 s and a person's save
+    # waited behind it (docs/measurements/bulk-writes.md). Set POSTGRES_SHARED_BUFFERS to about a quarter of the machine's memory.
+    # The cost: more memory, up to 8 GB more disk for the log, and a longer recovery after a crash.
+    # lz4 shrinks the log a job writes by about a quarter, so a person's save waits on less of it. The default compressor (pglz)
+    # cost too much CPU; lz4 costs little.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-2GB}
+      - -c
+      - max_wal_size=8GB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - wal_compression=lz4
+    shm_size: 1gb
     ports:
       - "127.0.0.1:5433:5432"
     volumes:

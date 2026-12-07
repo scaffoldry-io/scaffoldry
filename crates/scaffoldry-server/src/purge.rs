@@ -111,11 +111,11 @@ impl Counts {
     }
 }
 
-/// The plan for one app: the counts, the ids to destroy, and what else changes.
+/// The plan for one app: the counts, the ids to destroy, and what else changes. The rows that age into trash are not listed: the run
+/// finds them a page at a time, so a run that stops resumes with the rows that are left.
 struct Plan {
     counts: Counts,
     destroy: Vec<String>,
-    age_to_trash: Vec<String>,
     /// `(table_id, field)` of each retired field to strip.
     strip: Vec<(String, String)>,
 }
@@ -254,18 +254,18 @@ fn plan(c: &mut postgres::Client, slug: &str, p: &Policy) -> Result<Plan, Reposi
     )?;
     let mut held = expired.iter().filter(|r| r.get::<_, bool>(1)).count() as i64;
     let mut destroy: Vec<String> = expired.iter().filter(|r| !r.get::<_, bool>(1)).map(|r| r.get(0)).collect();
-    let mut age_to_trash = Vec::new();
+    let mut trashed = 0;
     if let Some(max) = p.max_record_age_days {
-        let aged = c.query(
-            "SELECT id, is_held(app_slug, id) FROM dataset_records WHERE app_slug = $1 AND deleted_at IS NULL AND created_at < NOW() - make_interval(days => $2)",
-            &[&slug, &max],
-        )?;
         if p.on_expiry == "purge" {
+            let aged = c.query(
+                "SELECT id, is_held(app_slug, id) FROM dataset_records WHERE app_slug = $1 AND deleted_at IS NULL AND created_at < NOW() - make_interval(days => $2)",
+                &[&slug, &max],
+            )?;
             held += aged.iter().filter(|r| r.get::<_, bool>(1)).count() as i64;
             destroy.extend(aged.iter().filter(|r| !r.get::<_, bool>(1)).map(|r| r.get::<_, String>(0)));
         } else {
-            // A held record may still go to trash. It is never destroyed.
-            age_to_trash = aged.iter().map(|r| r.get(0)).collect();
+            // A held record may still go to trash. It is never destroyed. Only the count is needed here.
+            trashed = c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND deleted_at IS NULL AND created_at < NOW() - make_interval(days => $2)", &[&slug, &max])?.get(0);
         }
     }
     destroy.sort();
@@ -291,8 +291,8 @@ fn plan(c: &mut postgres::Client, slug: &str, p: &Policy) -> Result<Plan, Reposi
             }
         }
     }
-    let counts = Counts { records: destroy.len() as i64, history, files, comments, fields: strip.len() as i64, trashed: age_to_trash.len() as i64, held };
-    Ok(Plan { counts, destroy, age_to_trash, strip })
+    let counts = Counts { records: destroy.len() as i64, history, files, comments, fields: strip.len() as i64, trashed, held };
+    Ok(Plan { counts, destroy, strip })
 }
 
 /// Destroys records and everything that is theirs: index rows, link rows, remembered links, comments, history and file
@@ -371,9 +371,49 @@ fn ledger(repo: &PostgresRepository, slug: &str, policy: &Policy, counts: &Count
 /// One pass over every app. `max_batches` stops after that many batches of destruction, as a run that dies does; the
 /// next run resumes. Returns the counts of the apps it finished.
 pub fn run(repo: &PostgresRepository, max_batches: Option<usize>) -> Result<Value, String> {
+    run_with(repo, max_batches, &mut |_, _| Ok(()))
+}
+
+/// How long the batches of a run took: how many, the longest, and how many took a second or more (the limit on a batch).
+#[derive(Default)]
+pub struct Timing {
+    batches: i64,
+    slowest: std::time::Duration,
+    over_second: i64,
+}
+
+impl Timing {
+    pub fn record(&mut self, took: std::time::Duration) {
+        self.batches += 1;
+        self.slowest = self.slowest.max(took);
+        self.over_second += i64::from(took >= std::time::Duration::from_secs(1));
+    }
+
+    pub fn report(&self) -> Value {
+        json!({ "batches": self.batches, "slowest_batch_ms": self.slowest.as_secs_f64() * 1000.0, "batches_over_one_second": self.over_second })
+    }
+
+    fn result(&self, finished: &[Value], stopped: bool) -> Value {
+        let mut r = self.report();
+        r["finished"] = json!(finished);
+        r["stopped"] = json!(stopped);
+        r
+    }
+}
+
+/// The most rows aged into trash in one transaction. The pages are sized by time with `Pace`: a row was about 2 ms of work locally and
+/// 3.8 ms on CI, where a fixed page of 100 took 1,108 ms once.
+pub const AGE_BATCH: i64 = 100;
+
+/// `run`, and after each batch `tick(done, total)`: the rows trashed and destroyed so far in this attempt, and the rows the run
+/// plans to trash and destroy. The job uses it to renew its lock and show its progress. A batch is its own transaction whether the
+/// rows age into trash or are destroyed, so no transaction outlasts the lock, and a run that stops resumes with the rows left.
+pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mut dyn FnMut(i64, i64) -> Result<(), String>) -> Result<Value, String> {
     let apps = repo.with_client(|c| covered_apps(c, None)).map_err(|e| e.to_string())?;
     let mut budget = max_batches;
     let mut finished = Vec::new();
+    // How long the longest batch's transaction took, and how many ran, for the job's result.
+    let mut timing = Timing::default();
     for (slug, policy) in apps {
         let open: Option<(Uuid, Value)> = repo
             .with_client({
@@ -401,10 +441,6 @@ pub fn run(repo: &PostgresRepository, max_batches: Option<usize>) -> Result<Valu
                     let mut tx = c.transaction()?;
                     tx.execute("INSERT INTO purge_runs (id, app_slug, policy_id, counts) VALUES ($1, $2, $3, $4)", &[&run_id, &s, &pol.id, &c2])?;
                     tx.execute("INSERT INTO purge_pending (run_id, record_id) SELECT $1, unnest($2::text[])", &[&run_id, &p.destroy])?;
-                    let ctx = crate::repository::WriteCtx::new(ACTOR, crate::repository::ActorKind::System);
-                    for id in &p.age_to_trash {
-                        crate::repository::delete_record_in_tx(&mut tx, &s, id, None, &ctx)?;
-                    }
                     if let Some(days) = pol.keep_history_days {
                         destroy_old_history(&mut tx, &s, days)?;
                     }
@@ -416,12 +452,62 @@ pub fn run(repo: &PostgresRepository, max_batches: Option<usize>) -> Result<Valu
                 (run_id, counts)
             }
         };
+        let total = counts["trashed"].as_i64().unwrap_or(0) + counts["records"].as_i64().unwrap_or(0);
+        let mut done = 0i64;
+        // Records past their maximum age go to trash, a page at a time. A row that is in trash no longer matches, so the next page
+        // is the next rows, and a run that stopped starts again with what is left. The pages of one attempt are one history batch.
+        if let Some(max) = policy.max_record_age_days.filter(|_| policy.on_expiry != "purge") {
+            let ctx = crate::repository::WriteCtx::new(ACTOR, crate::repository::ActorKind::System);
+            let mut pace = crate::pace::Pace::new(AGE_BATCH);
+            loop {
+                if budget == Some(0) {
+                    return Ok(timing.result(&finished, true));
+                }
+                let (s, ctx, rows) = (slug.clone(), ctx.clone(), pace.rows());
+                let started = std::time::Instant::now();
+                let (read, moved) = repo
+                    .with_client(move |c| {
+                        let mut tx = c.transaction()?;
+                        crate::pace::async_commit(&mut tx)?;
+                        let ids: Vec<String> = tx
+                            .query(
+                                "SELECT id FROM dataset_records WHERE app_slug = $1 AND deleted_at IS NULL AND created_at < NOW() - make_interval(days => $2) LIMIT $3",
+                                &[&s, &max, &rows],
+                            )?
+                            .iter()
+                            .map(|r| r.get(0))
+                            .collect();
+                        let mut moved = 0i64;
+                        for id in &ids {
+                            if matches!(crate::repository::delete_record_in_tx(&mut tx, &s, id, None, &ctx)?, crate::repository::RecordWrite::Saved(_)) {
+                                moved += 1;
+                            }
+                        }
+                        tx.commit()?;
+                        Ok((ids.len() as i64, moved))
+                    })
+                    .map_err(|e| e.to_string())?;
+                // A page that moved nothing has nothing left that can move.
+                if moved == 0 {
+                    break;
+                }
+                let took = started.elapsed();
+                timing.record(took);
+                pace.took(read, took);
+                done += moved;
+                tick(done, total)?;
+                if let Some(b) = budget.as_mut() {
+                    *b -= 1;
+                }
+            }
+        }
         // Destroy in batches. Each batch is its own transaction and marks its ids done in it.
         loop {
             if budget == Some(0) {
-                return Ok(json!({ "finished": finished, "stopped": true }));
+                return Ok(timing.result(&finished, true));
             }
             let s = slug.clone();
+            let started = std::time::Instant::now();
             let more = repo
                 .with_client(move |c| {
                     let ids: Vec<String> = c.query("SELECT record_id FROM purge_pending WHERE run_id = $1 AND NOT done ORDER BY record_id LIMIT $2", &[&run_id, &BATCH])?.iter().map(|r| r.get(0)).collect();
@@ -429,6 +515,7 @@ pub fn run(repo: &PostgresRepository, max_batches: Option<usize>) -> Result<Valu
                         return Ok(false);
                     }
                     let mut tx = c.transaction()?;
+                    crate::pace::async_commit(&mut tx)?;
                     let gone = destroy(&mut tx, &s, &ids)?;
                     tx.execute("UPDATE purge_pending SET done = TRUE WHERE run_id = $1 AND record_id = ANY($2)", &[&run_id, &gone])?;
                     // A hold placed during the run kept some: they leave the run, so the certificate names only what went.
@@ -448,6 +535,9 @@ pub fn run(repo: &PostgresRepository, max_batches: Option<usize>) -> Result<Valu
             if !more {
                 break;
             }
+            timing.record(started.elapsed());
+            done += BATCH;
+            tick(done.min(total), total)?;
             if let Some(b) = budget.as_mut() {
                 *b -= 1;
             }
@@ -471,12 +561,14 @@ pub fn run(repo: &PostgresRepository, max_batches: Option<usize>) -> Result<Valu
         .map_err(|e| e.to_string())?;
         finished.push(json!({ "app_slug": slug, "counts": counts }));
     }
-    Ok(json!({ "finished": finished, "stopped": false }))
+    Ok(timing.result(&finished, false))
 }
 
 /// The nightly job.
 pub fn purge_expired(ctx: &JobCtx, _payload: Value) -> Result<Value, JobError> {
-    run(ctx.repository(), None).map_err(JobError::Retry)
+    // Each batch renews the job's lock through `progress`. The first run of a table of 100,000 aged rows was one transaction of
+    // 235 to 310 seconds against a lock of 60, and a second worker took the job over while it ran.
+    run_with(ctx.repository(), None, &mut |done, total| ctx.progress(done, total).map_err(|e| format!("{e:?}"))).map_err(JobError::Retry)
 }
 
 /// Counts, per app, what the next run would destroy under a proposed policy. Destroys nothing.

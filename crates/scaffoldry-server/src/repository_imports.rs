@@ -150,10 +150,11 @@ impl PostgresRepository {
     ) -> Result<(), RepositoryError> {
         let (id, checkpoint) = (id, checkpoint.clone());
         self.with_client(move |c| {
-            c.execute(
-                "UPDATE app_imports SET checkpoint = $2 WHERE id = $1",
-                &[&id, &checkpoint],
-            )?;
+            // Saved with the job's own checkpoint, so it commits as that does, without the disk wait.
+            let mut tx = c.transaction()?;
+            crate::pace::async_commit(&mut tx)?;
+            tx.execute("UPDATE app_imports SET checkpoint = $2 WHERE id = $1", &[&id, &checkpoint])?;
+            tx.commit()?;
             Ok(())
         })
     }

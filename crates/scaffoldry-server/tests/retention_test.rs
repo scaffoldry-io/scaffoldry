@@ -369,6 +369,67 @@ async fn a_run_that_stops_halfway_resumes_and_certifies_every_record_once() {
     assert_eq!(entries, 1, "the resumed run does not write a second entry");
 }
 
+// 8b. Bulk writes phase 4: the run says how many batches it made, the pages of 100 that age records into trash as well as the batches
+// that destroy. A report that said none of the first was wrong: the million test printed "0 batches" for a run of a thousand pages.
+#[tokio::test]
+async fn the_run_counts_every_page_that_ages_records_and_every_batch_that_destroys() {
+    let w = world().await;
+    let (s, b) = set_class_policy(&w, json!({ "keep_trash_days": 365, "max_record_age_days": 30, "on_expiry": "trash" })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let slug = w.slug.clone();
+    w.db.run(move |c| {
+        c.execute(
+            "INSERT INTO dataset_records (id, app_slug, data, ceds_mapping, is_ferpa_sensitive, table_id, created_at) \
+             SELECT 'aged-' || lpad(g::text, 4, '0'), $1, jsonb_build_object('_table_id', 'cases', 'title', 'A' || g), '{}'::jsonb, false, 'cases', NOW() - interval '100 days' \
+             FROM generate_series(1, 250) AS g",
+            &[&slug],
+        )
+        .unwrap();
+    });
+    let ids = trashed(&w, "bulk", 2_500, 400);
+    let state = w.state.clone();
+    let result = tokio::task::spawn_blocking(move || scaffoldry_server::purge::run(&state.repository, None)).await.unwrap().expect("the run");
+    assert_eq!(present(&w, &ids), 0, "the trash past its days is destroyed");
+    let aged: i64 = w.db.run({
+        let slug = w.slug.clone();
+        move |c| c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND id LIKE 'aged-%' AND deleted_at IS NOT NULL", &[&slug]).unwrap().get(0)
+    });
+    assert_eq!(aged, 250, "the old records are in trash");
+    // 2,500 destroyed are three batches of 1,000, 1,000 and 500. The pages that age 250 records are sized by time, so they are at least
+    // three of 100, 100 and 50, and the first is a quarter of that.
+    assert!(result["batches"].as_i64().unwrap() >= 6, "{result}");
+}
+
+// 8c. Bulk writes phase 4: the pages that age records into trash are sized by time, like every other bulk job. A fixed 100 rows took
+// 1,108 ms on a slow CI runner, over the one-second limit on a batch. A row that takes 10 ms makes pages of about 25, a quarter second.
+#[tokio::test]
+async fn the_pages_that_age_records_are_sized_by_time() {
+    let w = world().await;
+    let (s, b) = set_class_policy(&w, json!({ "keep_trash_days": 365, "max_record_age_days": 30, "on_expiry": "trash" })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let slug = w.slug.clone();
+    w.db.run(move |c| {
+        c.execute(
+            "INSERT INTO dataset_records (id, app_slug, data, ceds_mapping, is_ferpa_sensitive, table_id, created_at) \
+             SELECT 'aged-' || lpad(g::text, 4, '0'), $1, jsonb_build_object('_table_id', 'cases', 'title', 'A' || g), '{}'::jsonb, false, 'cases', NOW() - interval '100 days' \
+             FROM generate_series(1, 250) AS g",
+            &[&slug],
+        )
+        .unwrap();
+        common::slow_and_logged(c, "dataset_records", "UPDATE", 10_000);
+    });
+    let state = w.state.clone();
+    let result = tokio::task::spawn_blocking(move || scaffoldry_server::purge::run(&state.repository, None)).await.unwrap().expect("the run");
+    let aged: i64 = w.db.run({
+        let slug = w.slug.clone();
+        move |c| c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND id LIKE 'aged-%' AND deleted_at IS NOT NULL", &[&slug]).unwrap().get(0)
+    });
+    assert_eq!(aged, 250, "every old record is in trash");
+    // Pages of 100 would be three, each a second long. Pages of about 25 rows are ten or more.
+    assert!(result["batches"].as_i64().unwrap() >= 8, "{result}");
+    assert!(result["slowest_batch_ms"].as_f64().unwrap() < 600.0, "{result}");
+}
+
 // 9. Every `DELETE FROM` on records, history, links, comments, and file references is inside `purge::destroy`.
 #[test]
 fn every_destroying_delete_is_in_the_purge_module() {
@@ -443,4 +504,66 @@ async fn retired_values_are_stripped_after_keep_retired_days_and_not_before() {
     let left: Vec<&str> = stored.tables[0].retired_fields.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(left, vec!["new_note"], "a stripped field can no longer be restored, so it leaves the list");
     assert_eq!(certificates(&w).last().unwrap()["counts"]["fields"], 1);
+}
+
+// 8c. Bulk writes phase 4: a batch of the retention run commits without waiting for the disk to confirm the write (`SET LOCAL
+// synchronous_commit = off`). The batch's own marker is in its transaction (the row's trash mark, or the `done` flag of its notes), so a
+// crash that loses the batch loses the marker with it and the run does the batch again. A person's write keeps the full wait.
+// A trigger records the setting that each write ran under.
+#[tokio::test]
+async fn a_retention_batch_commits_without_the_disk_wait_and_a_persons_write_keeps_it() {
+    let w = world().await;
+    let (s, b) = set_class_policy(&w, json!({ "keep_trash_days": 365, "max_record_age_days": 30, "on_expiry": "trash" })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    w.db.run(|c| {
+        c.batch_execute(
+            "CREATE TABLE sync_probe (n BIGSERIAL PRIMARY KEY, op TEXT, setting TEXT);
+             CREATE FUNCTION sync_probe_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               INSERT INTO sync_probe (op, setting) VALUES (TG_OP || ' ' || COALESCE(NEW.id, OLD.id), current_setting('synchronous_commit')); RETURN NULL; END $$;
+             CREATE TRIGGER sync_probe_t AFTER INSERT OR UPDATE OR DELETE ON dataset_records FOR EACH ROW EXECUTE FUNCTION sync_probe_fn();",
+        )
+        .unwrap();
+    });
+    let slug = w.slug.clone();
+    w.db.run(move |c| {
+        c.execute(
+            "INSERT INTO dataset_records (id, app_slug, data, ceds_mapping, is_ferpa_sensitive, table_id, created_at) \
+             VALUES ('aged-1', $1, '{\"_table_id\":\"cases\",\"title\":\"A\"}', '{}', false, 'cases', NOW() - interval '100 days')",
+            &[&slug],
+        )
+        .unwrap();
+    });
+    trashed(&w, "old", 3, 400);
+    let state = w.state.clone();
+    tokio::task::spawn_blocking(move || scaffoldry_server::purge::run(&state.repository, None)).await.unwrap().expect("the run");
+    let seen = |w: &World, like: &str| -> Vec<String> {
+        let like = like.to_string();
+        w.db.run(move |c| c.query("SELECT setting FROM sync_probe WHERE op LIKE $1 ORDER BY n", &[&like]).unwrap().iter().map(|r| r.get(0)).collect())
+    };
+    let aged = seen(&w, "UPDATE aged-%");
+    let destroyed = seen(&w, "DELETE old-%");
+    assert!(!aged.is_empty() && aged.iter().all(|s| s == "off"), "the aging batch ran with {aged:?}");
+    assert_eq!(destroyed.len(), 3, "{destroyed:?}");
+    assert!(destroyed.iter().all(|s| s == "off"), "the destroying batch ran with {destroyed:?}");
+    // A person's write through the API.
+    let base = format!("/api/v1/apps/{}", w.slug);
+    let (_, r) = rest(&w.app, "POST", &format!("{base}/records"), &w.owner, Some(json!({ "data": { "_table_id": "cases", "title": "Mine" } }))).await;
+    let id = r["id"].as_str().expect("a record").to_string();
+    let (s, b) = rest(&w.app, "PATCH", &format!("{base}/records/{id}"), &w.owner, Some(json!({ "data": { "title": "Edited" }, "version": 1 }))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let mine = seen(&w, &format!("%{id}"));
+    assert!(mine.len() >= 2 && mine.iter().all(|s| s == "on"), "a person's writes ran with {mine:?}");
+}
+
+// 8d. The retention report counts the batches of a second or more. It printed 0 beside a slowest batch of 2,252.7 ms.
+#[test]
+fn the_report_counts_the_batches_that_took_a_second_or_more() {
+    let mut t = scaffoldry_server::purge::Timing::default();
+    for ms in [400, 999, 1_000, 2_252] {
+        t.record(Duration::from_millis(ms));
+    }
+    let report = t.report();
+    assert_eq!(report["batches"], 4);
+    assert_eq!(report["batches_over_one_second"], 2, "{report}");
+    assert_eq!(report["slowest_batch_ms"], 2252.0, "{report}");
 }

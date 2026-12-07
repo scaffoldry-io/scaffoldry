@@ -313,3 +313,70 @@ impl Drop for TestDb {
         .join();
     }
 }
+
+/// Makes every row a statement writes to `table` slow, and has each statement leave the number of rows it wrote in `page_log`. A bulk
+/// job that sizes its batches by time must write smaller pages when each row takes this long, and the log says how many rows each
+/// page held. `event` is `INSERT` or `UPDATE`.
+pub fn slow_and_logged(c: &mut postgres::Client, table: &str, event: &str, micros_per_row: u32) {
+    c.batch_execute(&format!(
+        "CREATE TABLE IF NOT EXISTS page_log (seq bigserial PRIMARY KEY, target text NOT NULL, n bigint NOT NULL);
+         CREATE OR REPLACE FUNCTION slow_row() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep({micros_per_row} / 1000000.0); RETURN NEW; END $$;
+         CREATE OR REPLACE FUNCTION log_page() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO page_log (target, n) SELECT TG_TABLE_NAME, count(*) FROM pagerows; RETURN NULL; END $$;
+         CREATE TRIGGER slow_rows BEFORE {event} ON {table} FOR EACH ROW EXECUTE FUNCTION slow_row();
+         CREATE TRIGGER log_pages AFTER {event} ON {table} REFERENCING NEW TABLE AS pagerows FOR EACH STATEMENT EXECUTE FUNCTION log_page();"
+    ))
+    .expect("the page log");
+}
+
+/// The rows each statement that wrote any to `table` wrote since `slow_and_logged`, in order.
+pub fn page_sizes(c: &mut postgres::Client, table: &str) -> Vec<i64> {
+    c.query("SELECT n FROM page_log WHERE target = $1 AND n > 0 ORDER BY seq", &[&table]).expect("the page log").iter().map(|r| r.get(0)).collect()
+}
+
+/// Makes the pending list of the search index as long as the table needs, so only the job can empty it, and reports how many rows it holds.
+pub fn long_search_list(c: &mut postgres::Client) {
+    c.batch_execute("CREATE EXTENSION IF NOT EXISTS pgstattuple").expect("pgstattuple");
+    c.batch_execute("ALTER INDEX idx_dataset_records_search SET (gin_pending_list_limit = 1000000)").expect("the pending list limit");
+}
+
+/// The rows whose entries wait in the pending list of the search index.
+pub fn pending_rows(c: &mut postgres::Client) -> i64 {
+    c.query_one("SELECT pending_tuples::bigint FROM pgstatginindex('idx_dataset_records_search')", &[]).expect("the pending list").get(0)
+}
+
+/// Bulk writes phase 4: records the `synchronous_commit` setting that each write to a record, to a job (by what it changed: `checkpoint`,
+/// `progress`, `beat`, `done`) and to an import (`checkpoint` or `other`) ran under. Install it before the work to be looked at, read it with `probed`.
+pub fn install_sync_probe(c: &mut postgres::Client) {
+    c.batch_execute(
+        "CREATE TABLE IF NOT EXISTS sync_probe (n BIGSERIAL PRIMARY KEY, what TEXT, setting TEXT);
+         CREATE OR REPLACE FUNCTION sync_probe_fn() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE w TEXT; BEGIN
+           IF TG_TABLE_NAME = 'jobs' THEN
+             w := 'job ' || CASE WHEN NEW.state IN ('done', 'failed', 'cancelled') AND OLD.state <> NEW.state THEN 'done'
+                                 WHEN NEW.checkpoint IS DISTINCT FROM OLD.checkpoint THEN 'checkpoint'
+                                 WHEN NEW.progress_done IS DISTINCT FROM OLD.progress_done THEN 'progress'
+                                 WHEN NEW.locked_until IS DISTINCT FROM OLD.locked_until THEN 'beat' ELSE 'other' END;
+           ELSIF TG_TABLE_NAME = 'app_imports' THEN
+             w := 'import ' || CASE WHEN NEW.checkpoint IS DISTINCT FROM OLD.checkpoint THEN 'checkpoint' ELSE 'other' END;
+           ELSE w := TG_TABLE_NAME || ' ' || TG_OP; END IF;
+           INSERT INTO sync_probe (what, setting) VALUES (w, current_setting('synchronous_commit')); RETURN NULL; END $$;
+         DROP TRIGGER IF EXISTS sync_probe_t ON dataset_records;
+         CREATE TRIGGER sync_probe_t AFTER INSERT OR UPDATE ON dataset_records FOR EACH ROW EXECUTE FUNCTION sync_probe_fn();
+         DROP TRIGGER IF EXISTS sync_probe_t ON jobs;
+         CREATE TRIGGER sync_probe_t AFTER UPDATE ON jobs FOR EACH ROW EXECUTE FUNCTION sync_probe_fn();
+         DROP TRIGGER IF EXISTS sync_probe_t ON app_imports;
+         CREATE TRIGGER sync_probe_t AFTER UPDATE ON app_imports FOR EACH ROW EXECUTE FUNCTION sync_probe_fn();
+         TRUNCATE sync_probe;",
+    )
+    .expect("install the probe");
+}
+
+/// The settings seen for writes named `what`, in order. See `install_sync_probe`.
+pub fn probed(c: &mut postgres::Client, what: &str) -> Vec<String> {
+    c.query("SELECT setting FROM sync_probe WHERE what = $1 ORDER BY n", &[&what]).unwrap().iter().map(|r| r.get(0)).collect()
+}
+
+/// Asserts that there is at least one write named `what` and that each ran with `setting`.
+pub fn assert_probed(c: &mut postgres::Client, what: &str, setting: &str) {
+    let seen = probed(c, what);
+    assert!(!seen.is_empty() && seen.iter().all(|s| s == setting), "{what}: wanted every write on {setting:?}, saw {} writes: {:?}", seen.len(), seen.iter().collect::<std::collections::BTreeSet<_>>());
+}

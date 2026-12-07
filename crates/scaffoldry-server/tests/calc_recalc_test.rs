@@ -242,12 +242,29 @@ async fn changing_a_formula_on_a_big_table_returns_at_once_and_a_job_recalculate
     assert_eq!(page["structuredContent"]["field_progress"], json!({ "doubled": 63 }), "{page}");
     assert_eq!(page["structuredContent"]["records"][0]["data"]["doubled"], 2, "the old stored value is returned until the job reaches it");
 
+    db(common::install_sync_probe);
     let repo = repo();
     let runner = JobRunner::start(&repo, JOB_KINDS, fast()).unwrap();
     let job = wait_for_job(&repo, id);
     runner.stop();
     assert_eq!(job.state, "done", "{:?}", job.error);
     assert_eq!(wrong_rows(&w.slug, 3), 0, "every value matches the new formula");
+    // Bulk writes phase 4: the job's batches and its saves of progress commit without the disk wait. Its end, and a person's write, do not.
+    db(|c| {
+        common::assert_probed(c, "dataset_records UPDATE", "off");
+        common::assert_probed(c, "job checkpoint", "off");
+        common::assert_probed(c, "job progress", "off");
+        common::assert_probed(c, "job done", "on");
+        c.batch_execute("TRUNCATE sync_probe").unwrap();
+    });
+    let rid = format!("rec-{}-{:08}", w.slug, 77);
+    let version: i32 = {
+        let (slug, rid) = (w.slug.clone(), rid.clone());
+        db(move |c| c.query_one("SELECT version FROM dataset_records WHERE app_slug = $1 AND id = $2", &[&slug, &rid]).unwrap().get(0))
+    };
+    let (s, body) = send(&w.app, "PATCH", &format!("/api/v1/apps/{}/records/{rid}", w.slug), &w.token, Some(json!({ "data": { "_table_id": "t1", "score": 5 }, "version": version }))).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    db(|c| common::assert_probed(c, "dataset_records UPDATE", "on"));
     assert_eq!(calc_state(&w.slug, "doubled").as_deref(), Some("ready"));
     let page = tool_full(&w, &w.token, "list_records", json!({ "app_slug": w.slug, "table_id": "t1", "limit": 3 })).await;
     assert!(page["structuredContent"].get("field_states").is_none(), "nothing is calculating now: {page}");
@@ -347,6 +364,53 @@ async fn a_killed_recalculation_resumes_from_its_checkpoint() {
     assert_eq!(after, first, "the first half was not computed again");
 }
 
+// 4b. Bulk writes phase 4: a walk in two id ranges that died resumes each range from its own place. Rows a range had passed are not computed again.
+#[tokio::test]
+async fn a_killed_walk_in_two_ranges_resumes_each_range_where_it_stopped() {
+    let _db = common::TestDb::new();
+    let w = world().await;
+    approve_triple(&w, SMALL).await;
+    let repo = repo();
+    let id = job_of(&w.slug, "recalc_field");
+    let cfg = JobConfig { lock_secs: 1, recovery_secs: 1, ..fast() };
+    {
+        let (repo, cfg) = (repo.clone(), cfg.clone());
+        let claimed = std::thread::spawn(move || {
+            let mut ghost = repo.dedicated_client().unwrap();
+            claim_next(&mut ghost, "ghost", JOB_KINDS, &cfg).unwrap().is_some()
+        })
+        .join()
+        .unwrap();
+        assert!(claimed, "the ghost claimed the job");
+    }
+    // Range one is ids up to the half, range two the rest. Each had done a quarter of its rows.
+    let rec = |n: i64| format!("rec-{}-{:08}", w.slug, n);
+    let (half, quarter, three_quarters) = (rec(SMALL / 2), rec(SMALL / 4), rec(SMALL * 3 / 4));
+    let (slug, q, h, t) = (w.slug.clone(), quarter.clone(), half.clone(), three_quarters.clone());
+    db(move |c| {
+        c.execute(
+            "UPDATE dataset_records SET data = jsonb_set(data, '{doubled}', to_jsonb((data->>'score')::int * 3)) WHERE app_slug = $1 AND (id <= $2 OR (id > $3 AND id <= $4))",
+            &[&slug, &q, &h, &t],
+        )
+        .unwrap();
+        let cp = json!({ "ranges": [{ "after": q, "to": h }, { "after": t, "to": null }], "done": SMALL / 2 });
+        c.execute("UPDATE jobs SET checkpoint = $2, locked_until = NOW() - interval '1 second' WHERE id = $1", &[&id, &cp]).unwrap();
+    });
+    let xmin = |n: i64| {
+        let (slug, rid) = (w.slug.clone(), rec(n));
+        db(move |c| c.query_one("SELECT xmin::text FROM dataset_records WHERE app_slug = $1 AND id = $2", &[&slug, &rid]).unwrap().get::<_, String>(0))
+    };
+    let (first_before, passed_before) = (xmin(1), xmin(SMALL / 2 + 1));
+
+    let runner = JobRunner::start(&repo, JOB_KINDS, cfg).unwrap();
+    let job = wait_for_job(&repo, id);
+    runner.stop();
+    assert_eq!(job.state, "done", "{:?}", job.error);
+    assert_eq!(wrong_rows(&w.slug, 3), 0, "no record is skipped");
+    assert_eq!(xmin(1), first_before, "the part of range one that was done was not computed again");
+    assert_eq!(xmin(SMALL / 2 + 1), passed_before, "the part of range two that was done was not computed again");
+}
+
 // 5. A preview of text to number counts what would blank, with 50 examples. The proposal is flagged. Approval blanks it, with history.
 #[tokio::test]
 async fn a_conversion_previews_flags_converts_with_history_and_can_be_undone() {
@@ -384,6 +448,7 @@ async fn a_conversion_previews_flags_converts_with_history_and_can_be_undone() {
 
     // A change that loses data waits for a snapshot of the app (import-export phase 5). The snapshot job finishes the
     // approval, and the approval queues the conversion.
+    db(common::install_sync_probe);
     let files = std::env::temp_dir().join(format!("scaffoldry-recalc-snapshots-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&files).unwrap();
     std::env::set_var("SCAFFOLDRY_FILES_DIR", &files);
@@ -410,6 +475,11 @@ async fn a_conversion_previews_flags_converts_with_history_and_can_be_undone() {
     assert_eq!(job.state, "done", "{:?}", job.error);
     let batch = job.result.clone().unwrap()["batch_id"].as_str().unwrap().to_string();
     assert_eq!(calc_state(&w.slug, "code").as_deref(), Some("ready"));
+    db(|c| {
+        common::assert_probed(c, "dataset_records UPDATE", "off");
+        common::assert_probed(c, "job checkpoint", "off");
+        common::assert_probed(c, "job done", "on");
+    });
 
     let slug = w.slug.clone();
     let counts = db(move |c| {
@@ -444,4 +514,72 @@ async fn a_conversion_previews_flags_converts_with_history_and_can_be_undone() {
     });
     assert_eq!(restored, (3_000, 120), "every value is the text it was");
     runner.stop();
+}
+
+// 9. Bulk writes phase 4: a walk sizes its pages by time. Every row it writes takes a millisecond here, so a page of 1,000 is a second
+// and each of the two ranges must write smaller pages, each about a quarter of a second.
+#[tokio::test]
+async fn a_walk_writes_smaller_pages_when_the_rows_are_slow() {
+    let _db = common::TestDb::new();
+    let w = world().await;
+    approve_triple(&w, 9_000).await;
+    db(|c| common::slow_and_logged(c, "dataset_records", "UPDATE", 1_000));
+    let repo = repo();
+    let id = job_of(&w.slug, "recalc_field");
+    let runner = JobRunner::start(&repo, JOB_KINDS, fast()).unwrap();
+    let job = wait_for_job(&repo, id);
+    runner.stop();
+    assert_eq!(job.state, "done", "{:?}", job.error);
+    assert_eq!(wrong_rows(&w.slug, 3), 0);
+    let sizes = db(|c| common::page_sizes(c, "dataset_records"));
+    assert_eq!(sizes.iter().sum::<i64>(), 9_000, "every row was written once: {sizes:?}");
+    assert!(sizes.iter().filter(|n| **n > 500).count() <= 2, "only the first page of each range is as large as it began: {sizes:?}");
+    assert!(sizes.len() >= 12, "so there are many more than nine pages: {sizes:?}");
+}
+
+// 10. Bulk writes phase 4: a walk empties the search index's pending list itself, between its pages. The database is told to let the list
+// grow as long as it likes, so only the job can have emptied it.
+#[tokio::test]
+async fn a_walk_empties_the_search_list_between_its_pages() {
+    let _db = common::TestDb::new();
+    let w = world().await;
+    db(common::long_search_list);
+    approve_triple(&w, 20_000).await;
+    let before = db(common::pending_rows);
+    assert!(before >= 20_000, "the rows wait in the list: {before}");
+    let repo = repo();
+    let id = job_of(&w.slug, "recalc_field");
+    let runner = JobRunner::start(&repo, JOB_KINDS, fast()).unwrap();
+    let job = wait_for_job(&repo, id);
+    runner.stop();
+    assert_eq!(job.state, "done", "{:?}", job.error);
+    let after = db(common::pending_rows);
+    assert!(after < 8_000, "the job wrote 20,000 rows and the list holds {after} entries, so it was emptied on the way (without that it holds {})", before + 20_000);
+}
+
+// 11. Bulk writes phase 4: a walk starts right before the first row of its table. Its page is read in the order of the ids, and a range
+// with no start reads every row of every table whose ids come before it. On CI the first page of a second table, whose ids came after a
+// million rows of the first, took over a second in four runs, and the pages after it 60 to 80 ms.
+#[tokio::test]
+async fn a_walk_starts_right_before_the_first_row_of_its_table() {
+    let db_ = common::TestDb::new();
+    let w = world().await;
+    go_live(&w, 300).await;
+    let slug = w.slug.clone();
+    // Rows of another app whose ids sort before and after this table's ids.
+    db(|c| {
+        c.batch_execute(
+            "INSERT INTO dataset_records (id, app_slug, data, ceds_mapping, is_ferpa_sensitive, table_id) \
+             SELECT p || lpad(g::text, 6, '0'), 'other-app', '{}'::jsonb, '{}'::jsonb, false, 't1' \
+             FROM generate_series(1, 500) g, (VALUES ('rec-'), ('zzz-')) AS v(p)",
+        )
+        .unwrap()
+    });
+    let repo = repo();
+    let before = repo.id_before_table(&slug, "t1").expect("the lookup");
+    assert_eq!(before.as_deref(), Some("rec-000500"), "the largest id before the table's first row");
+    assert_eq!(repo.id_before_table("no-such-app", "t1").expect("the lookup"), None, "a table with no rows has no start");
+    let first: String = db(move |c| c.query_one("SELECT min(id) FROM dataset_records WHERE app_slug = $1", &[&slug]).unwrap().get(0));
+    assert!(before.unwrap() < first, "it is before the first row");
+    drop(db_);
 }

@@ -160,7 +160,7 @@ pub fn snapshot_restore(ctx: &JobCtx, payload: Value) -> Result<Value, JobError>
         let line = line.map_err(|e| JobError::Permanent(e.to_string()))?;
         let v: Value = serde_json::from_str(&line).map_err(|e| JobError::Permanent(format!("A record in the snapshot is not JSON: {e}")))?;
         if let Some(old) = v["id"].as_str() {
-            ids.insert(old.to_string(), format!("rec_{}", &Uuid::new_v4().simple().to_string()[..16]));
+            ids.insert(old.to_string(), scaffoldry_data::records::new_record_id());
         }
     }
     let total = ids.len() as i64;
@@ -187,7 +187,7 @@ pub fn snapshot_restore(ctx: &JobCtx, payload: Value) -> Result<Value, JobError>
                 }
             }
             batch.push(DatasetRecord {
-                id: ids.get(old).cloned().unwrap_or_else(|| format!("rec_{}", &Uuid::new_v4().simple().to_string()[..16])),
+                id: ids.get(old).cloned().unwrap_or_else(scaffoldry_data::records::new_record_id),
                 app_slug: slug.clone(),
                 data,
                 ceds_mapping: v["ceds_mapping"].clone(),
