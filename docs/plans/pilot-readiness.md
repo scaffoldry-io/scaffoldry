@@ -1,6 +1,6 @@
 # Pilot readiness and data-layer completion - implementation brief
 
-> **Status:** Proposed on 2026-12-06. Rows in `README.md` are labelled `5-1` to `5-12` so `next-phase.py` skips them until Johann approves and numbers them.
+> **Status:** Approved by Johann on 2026-12-06. Unblocked phases are scheduled in `README.md` as rows 219 to 226. Decision-gated phases stay labelled `5-9` to `5-12` until Johann settles their open decisions.
 
 ```
 Title:  Close the pilot blockers, wire the Wave 1f data-layer screens, drain the data-door allow-list, and add basic operations runbooks.
@@ -38,15 +38,15 @@ Keep rows 217 and 218 at the front of the queue:
 
 ## Ordering rule for Wave 5
 
-`next-phase.py available` stops scanning at any numbered row that contains `Needs`. Because of that rule, unblocked phases come first (`5-1` through `5-8`), and decision-gated phases follow (`5-9` through `5-12`).
+`next-phase.py available` stops scanning at any numbered row that contains `Needs`. Because of that rule, unblocked phases come first (rows 219 to 226), and decision-gated phases follow (`5-9` through `5-12`).
 
-**Pilot priority note:** Browser OIDC sign-in (`5-9`, phase 8) is the single biggest blocker for real faculty and staff onboarding. Once Johann chooses the pilot identity provider, move phase 8 to the front of Wave 5 ahead of `5-1`.
+**Pilot priority note:** Browser OIDC sign-in (`5-9`, phase 8) is the single biggest blocker for real faculty and staff onboarding. Once Johann chooses the pilot identity provider, move phase 8 to the front of Wave 5 ahead of row 219.
 
 ## Phases
 
-### Unblocked phases (ready to number once Johann approves Wave 5)
+### Unblocked phases (scheduled as rows 219 to 226)
 
-#### Phase 1 (row `5-1`) - Server-backed ImportWizard and live view checks
+#### Phase 1 (row 219) - Server-backed ImportWizard and live view checks
 
 Move `apps/web/src/ImportWizard.tsx` onto the server import routes (`/apps/{slug}/imports`). Users upload a file, inspect the server dry run and rejected-rows report, run a resumable import job, and pick `preset: "other_tool"` (`import-export.md` phase 6).
 
@@ -59,7 +59,7 @@ Clean up remaining Studio and live-view gaps from `docs/operations/playtest.md` 
 1. A web test fails when `ImportWizard` completes without calling the server's dry-run and execute import endpoints, or when `preset: "other_tool"` is absent from the wizard.
 2. A browser smoke test in `scripts/ui` creates real records, moves a Kanban card, opens calendar and gallery views, links two records, reloads, and verifies server persistence.
 
-#### Phase 2a (row `5-2`) - Drain the data-door allow-list, part 1 (17 files)
+#### Phase 2a (row 220) - Drain the data-door allow-list, part 1 (17 files)
 
 Move SQL on guarded tables (`dataset_records`, `record_index`, `record_keys`, `data_labels`, `label_changes`, `row_shares`, `row_share_rows`, `record_audience`) out of the 17 job, service, and auxiliary files in `DATA_DOOR_ALLOWED` into `crates/scaffoldry-data`:
 
@@ -74,7 +74,7 @@ Delete all 17 entries from `DATA_DOOR_ALLOWED` in `governance/scripts/audit-arch
 1. Add a test in `governance/scripts/test_audit_architecture.py` asserting `len(DATA_DOOR_ALLOWED) <= 4` and naming only the 4 core query/scope files.
 2. All existing Rust integration tests for trash, undo, snapshots, imports, exports, purge, holds, webhooks, connections, and guests pass unchanged.
 
-#### Phase 2b (row `5-3`) - Drain the data-door allow-list, part 2 (4 core files)
+#### Phase 2b (row 221) - Drain the data-door allow-list, part 2 (4 core files)
 
 Move the remaining 4 files in `DATA_DOOR_ALLOWED` into `crates/scaffoldry-data`:
 
@@ -89,7 +89,7 @@ Empty `DATA_DOOR_ALLOWED` completely. The architecture audit now enforces one da
 1. `governance/scripts/test_audit_architecture.py` asserts `DATA_DOOR_ALLOWED == {}`.
 2. `million_rows_test` and `access_scope_paths_test` pass with no latency regression.
 
-#### Phase 3 (row `5-4`) - Read-path parity, snapshot expiry, and audience cleanup
+#### Phase 3 (row 222) - Read-path parity, snapshot expiry, and audience cleanup
 
 Close the security and lifecycle gaps left open in `data-layer.md` phases 3, 3b, and 10 and `import-export.md` phase 5:
 
@@ -104,7 +104,7 @@ Close the security and lifecycle gaps left open in `data-layer.md` phases 3, 3b,
 3. An expired snapshot on an unheld app is purged by `purge.rs`. An expired snapshot on a held app survives.
 4. Stripping an audience field removes its `record_audience` rows.
 
-#### Phase 4 (row `5-5`) - Desk screens for catalog policy, labels, and steward decisions
+#### Phase 4 (row 223) - Desk screens for catalog policy, labels, and steward decisions
 
 Build web UI (using the `apps/web/src/ui` kit, WCAG 2.2 AA, no browser dialogs) for the already-shipped `data-layer` phases 2d, 2e, 3, 6, and 6b APIs:
 
@@ -117,7 +117,7 @@ Build web UI (using the `apps/web/src/ui` kit, WCAG 2.2 AA, no browser dialogs) 
 1. Vitest tests covering catalog policy save, label-floor raise, label-change evaluation rendering (`locked_out` first, no default open-work choice), communications plan approval, and the `upcoming_changes` exception flow.
 2. `npm run ui:audit` passes with zero new findings on all new screens at desktop and 390 px width.
 
-#### Phase 5 (row `5-6`) - Desk screens for row shares, audience acceptance, and system users
+#### Phase 5 (row 224) - Desk screens for row shares, audience acceptance, and system users
 
 Build web UI (using the `apps/web/src/ui` kit) for the already-shipped `data-layer` phases 3b, 9, and 10 APIs:
 
@@ -129,7 +129,7 @@ Build web UI (using the `apps/web/src/ui` kit) for the already-shipped `data-lay
 1. Vitest tests covering row-share request and steward decision, receiving-unit acceptance, person condition update, and system-user grant approval/revocation.
 2. `npm run ui:audit` passes with zero new findings on desktop and phone widths.
 
-#### Phase 6 (row `5-7`) - Operational completeness of Wave 1f data workflows
+#### Phase 6 (row 225) - Operational completeness of Wave 1f data workflows
 
 Close the backend workflow gaps marked "Not done" across `data-layer.md` phases 3b, 5, 6, 6b, 9, and 10:
 
@@ -143,7 +143,7 @@ Close the backend workflow gaps marked "Not done" across `data-layer.md` phases 
 3. Scheduled-change reminders, share decision notices, condition lapse reminders, and system-user lapse alerts land in the inbox with zero record values.
 4. A flow dry run fails with `system_user_not_granted` when a system user lacks a required grant.
 
-#### Phase 7 (row `5-8`) - Production operations, authority templates, and doc sync
+#### Phase 7 (row 226) - Production operations, authority templates, and doc sync
 
 Deliver the operational basics an institutional IT team requires before running a real pilot:
 
