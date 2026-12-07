@@ -124,8 +124,8 @@ fn no_kind_takes_free_text() {
     // `label_change_withdrawn` for a label change that runs on a date (data layer phase 6b), and `row_share_ended` for a row share that
     // reaches its date (data layer phase 10), and `system_grant_lapsed` for an automation whose grant lapsed (data layer phase 9), and
     // `row_share_decided` for a share request that was decided, and `system_grant_lapsing` and `condition_lapsing` for access that lapses
-    // soon (pilot readiness phase 6).
-    assert_eq!(notifications::FIELDS.len(), 25, "one entry per kind");
+    // soon, and `label_change_applied` and `label_change_report` for the date of a scheduled label change (pilot readiness phase 6).
+    assert_eq!(notifications::FIELDS.len(), 27, "one entry per kind");
     for (kind, fields) in notifications::FIELDS {
         assert!(notifications::KINDS.contains(kind), "{kind}");
         for (name, ty) in fields.iter() {

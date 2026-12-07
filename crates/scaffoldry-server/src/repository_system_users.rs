@@ -190,6 +190,21 @@ impl PostgresRepository {
         })
     }
 
+    /// The owners of the automations that hold a live grant on a dataset, as stored membership keys.
+    pub fn automation_owners_of(&self, dataset: &str) -> Result<Vec<String>, RepositoryError> {
+        let dataset = dataset.to_string();
+        self.with_client(move |c| {
+            Ok(c.query(
+                "SELECT DISTINCT u.owner FROM system_grants g JOIN system_users u ON u.flow_id = g.flow_id \
+                 WHERE g.dataset_id = $1 AND g.status = 'Active' AND g.review_by > NOW() ORDER BY 1",
+                &[&dataset],
+            )?
+            .iter()
+            .map(|r| r.get(0))
+            .collect())
+        })
+    }
+
     /// The flows with a grant that has lapsed and whose owner was not told yet (pilot readiness phase 6).
     pub fn flows_with_untold_lapses(&self, limit: i64) -> Result<Vec<String>, RepositoryError> {
         self.with_client(move |c| {

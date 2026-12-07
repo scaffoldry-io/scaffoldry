@@ -183,6 +183,36 @@ pub fn due<C: GenericClient>(c: &mut C, now: &str, limit: i64) -> Result<Vec<Uui
     .collect())
 }
 
+/// Scheduled changes whose plan was approved and whose date falls after `now` and within `days` of it: `(id, dataset, date)`.
+pub fn coming<C: GenericClient>(c: &mut C, now: &str, days: i32) -> Result<Vec<(Uuid, String, std::time::SystemTime)>, postgres::Error> {
+    Ok(c.query(
+        "SELECT id, dataset_id, effective_at FROM label_changes WHERE status = 'Scheduled' AND plan_approved_at IS NOT NULL \
+         AND effective_at > $1::text::timestamptz AND effective_at <= $1::text::timestamptz + make_interval(days => $2) ORDER BY effective_at, id",
+        &[&now, &days],
+    )?
+    .iter()
+    .map(|r| (r.get(0), r.get(1), r.get(2)))
+    .collect())
+}
+
+/// Scheduled changes applied in the last week whose closing report was not sent: `(id, dataset)`.
+pub fn unreported<C: GenericClient>(c: &mut C, limit: i64) -> Result<Vec<(Uuid, String)>, postgres::Error> {
+    Ok(c.query(
+        "SELECT id, dataset_id FROM label_changes WHERE status = 'Applied' AND plan_approved_at IS NOT NULL AND report_sent_at IS NULL \
+         AND effective_at > NOW() - interval '7 days' ORDER BY effective_at, id LIMIT $1",
+        &[&limit],
+    )?
+    .iter()
+    .map(|r| (r.get(0), r.get(1)))
+    .collect())
+}
+
+/// Records that the closing report of a change was sent.
+pub fn mark_reported<C: GenericClient>(c: &mut C, id: Uuid) -> Result<(), postgres::Error> {
+    c.execute("UPDATE label_changes SET report_sent_at = NOW() WHERE id = $1", &[&id])?;
+    Ok(())
+}
+
 /// Changes approved and held for new work only, oldest decision first. Each applies once nobody is locked out of open work by it.
 pub fn held<C: GenericClient>(c: &mut C, limit: i64) -> Result<Vec<Uuid>, postgres::Error> {
     Ok(c.query("SELECT id FROM label_changes WHERE status = 'Approved' AND open_work = 'new_work_only' ORDER BY decided_at, id LIMIT $1", &[&limit])?.iter().map(|r| r.get(0)).collect())

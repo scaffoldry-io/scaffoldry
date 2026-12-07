@@ -105,6 +105,10 @@ notices! {
     SystemGrantLapsing => "system_grant_lapsing" { dataset: DatasetRef, days: Count, others: Count },
     // A condition on a person's record ends soon, or has ended. The person and the holders of the position that owns the condition are told.
     ConditionLapsing => "condition_lapsing" { person: PersonRef, days: Count, lapsed: Flag },
+    // A scheduled label change took effect. Each person told of it is told on the date. `loses` is true for a person who lost access.
+    LabelChangeApplied => "label_change_applied" { dataset: DatasetRef, loses: Flag },
+    // The closing report of a scheduled label change, to the stewards: how many people were told and how many exceptions were approved.
+    LabelChangeReport => "label_change_report" { dataset: DatasetRef, told: Count, exceptions: Count },
 }
 
 /// Who is told.
@@ -147,7 +151,9 @@ impl Notice {
             | Notice::SystemGrantLapsed { .. }
             | Notice::RowShareDecided { .. }
             | Notice::SystemGrantLapsing { .. }
-            | Notice::ConditionLapsing { .. } => None,
+            | Notice::ConditionLapsing { .. }
+            | Notice::LabelChangeApplied { .. }
+            | Notice::LabelChangeReport { .. } => None,
         }
     }
 }
@@ -169,6 +175,7 @@ pub const FORCED: &[(&str, &str)] = &[
     ("row_share_decided", "A decision on a share of rows you asked for, or that is for you, always reaches your inbox, so you know what you may read."),
     ("system_grant_lapsing", "A warning that an automation you own will stop always reaches your inbox, so it can be renewed in time."),
     ("condition_lapsing", "A warning that access depending on a condition ends always reaches your inbox, so it can be renewed in time."),
+    ("label_change_applied", "A change to who may read data you use, or own, or steward, always reaches your inbox when it takes effect."),
 ];
 
 /// The channel when neither the person nor the institution chose one.
@@ -205,6 +212,8 @@ pub fn label(kind: &str) -> &'static str {
         "row_share_decided" => "A share of rows you asked for, or that is for you, is decided",
         "system_grant_lapsing" => "An automation you own will stop soon because its access reaches its review date",
         "condition_lapsing" => "A condition for reading protected data ends soon, or has ended",
+        "label_change_applied" => "A change to who may read a dataset took effect",
+        "label_change_report" => "The closing report of a change to who may read a dataset you steward",
         "system_grant_lapsed" => "An automation you own stops because its access lapsed",
         _ => "Other notices",
     }
@@ -463,6 +472,32 @@ pub fn render(state: &SharedState, notice: &Notice) -> (String, String, Value) {
                     link("/datasets".to_string(), json!({ "dataset": dataset.0 })),
                 )
             }
+        }
+        Notice::LabelChangeApplied { dataset, loses } => {
+            let name = crate::service::catalog::name_of(state, &dataset.0).unwrap_or_else(|| "a dataset".to_string());
+            if loses.0 {
+                (
+                    format!("A change to {name} took effect"),
+                    format!("Access to some rows of {name} changed today, as you were told. Unless an exception was approved for you, you no longer read them."),
+                    link("/datasets".to_string(), json!({ "dataset": dataset.0 })),
+                )
+            } else {
+                (
+                    format!("A change to {name} took effect"),
+                    format!("Who may read some rows of {name} changed today, as you were told."),
+                    link("/datasets".to_string(), json!({ "dataset": dataset.0 })),
+                )
+            }
+        }
+        Notice::LabelChangeReport { dataset, told, exceptions } => {
+            let name = crate::service::catalog::name_of(state, &dataset.0).unwrap_or_else(|| "a dataset".to_string());
+            let people = if told.0 == 1 { "1 person was".to_string() } else { format!("{} people were", told.0) };
+            let kept = if exceptions.0 == 1 { "1 exception was".to_string() } else { format!("{} exceptions were", exceptions.0) };
+            (
+                format!("Closing report: the change to {name}"),
+                format!("The change to who may read {name} took effect. {people} told before it, and {kept} approved. The ledger records the change."),
+                link("/datasets".to_string(), json!({ "dataset": dataset.0 })),
+            )
         }
         Notice::LabelChangeWithdrawn { dataset } => {
             let name = crate::service::catalog::name_of(state, &dataset.0).unwrap_or_else(|| "a dataset".to_string());

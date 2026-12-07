@@ -334,7 +334,7 @@ async fn get_table_record(
     State(state): State<SharedState>,
     headers: HeaderMap,
     Path((slug, _table_id, id)): Path<(String, String, String)>,
-) -> Result<Json<DatasetRecord>, (StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     get_record(State(state), headers, Path((slug, id))).await
 }
 
@@ -415,13 +415,13 @@ async fn get_record(
     State(state): State<SharedState>,
     headers: HeaderMap,
     Path((slug, id)): Path<(String, String)>,
-) -> Result<Json<DatasetRecord>, (StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let user = session_user(&state, &headers)
         .ok_or_else(|| ServiceError::unauthorized("Unauthorized").into_pair())?;
 
     // The service checks the app read, and, without it, a task grant on this one record (workflows phase 4).
     let record = crate::service::records::get_record(&user, &slug, &id, &state).map_err(ServiceError::into_pair)?;
-    Ok(Json(record))
+    Ok(Json(crate::service::label_changes::schedule::record_with_upcoming(&user, &record, &state)))
 }
 
 async fn update_record(
