@@ -401,7 +401,8 @@ impl Timing {
     }
 }
 
-/// Rows aged into trash in one transaction. A row is about 2 ms of work, so a page is about a quarter of a second.
+/// The most rows aged into trash in one transaction. The pages are sized by time with `Pace`: a row was about 2 ms of work locally and
+/// 3.8 ms on CI, where a fixed page of 100 took 1,108 ms once.
 pub const AGE_BATCH: i64 = 100;
 
 /// `run`, and after each batch `tick(done, total)`: the rows trashed and destroyed so far in this attempt, and the rows the run
@@ -457,20 +458,21 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
         // is the next rows, and a run that stopped starts again with what is left. The pages of one attempt are one history batch.
         if let Some(max) = policy.max_record_age_days.filter(|_| policy.on_expiry != "purge") {
             let ctx = crate::repository::WriteCtx::new(ACTOR, crate::repository::ActorKind::System);
+            let mut pace = crate::pace::Pace::new(AGE_BATCH);
             loop {
                 if budget == Some(0) {
                     return Ok(timing.result(&finished, true));
                 }
-                let (s, ctx) = (slug.clone(), ctx.clone());
+                let (s, ctx, rows) = (slug.clone(), ctx.clone(), pace.rows());
                 let started = std::time::Instant::now();
-                let moved = repo
+                let (read, moved) = repo
                     .with_client(move |c| {
                         let mut tx = c.transaction()?;
                         crate::pace::async_commit(&mut tx)?;
                         let ids: Vec<String> = tx
                             .query(
                                 "SELECT id FROM dataset_records WHERE app_slug = $1 AND deleted_at IS NULL AND created_at < NOW() - make_interval(days => $2) LIMIT $3",
-                                &[&s, &max, &AGE_BATCH],
+                                &[&s, &max, &rows],
                             )?
                             .iter()
                             .map(|r| r.get(0))
@@ -482,14 +484,16 @@ pub fn run_with(repo: &PostgresRepository, max_batches: Option<usize>, tick: &mu
                             }
                         }
                         tx.commit()?;
-                        Ok(moved)
+                        Ok((ids.len() as i64, moved))
                     })
                     .map_err(|e| e.to_string())?;
                 // A page that moved nothing has nothing left that can move.
                 if moved == 0 {
                     break;
                 }
-                timing.record(started.elapsed());
+                let took = started.elapsed();
+                timing.record(took);
+                pace.took(read, took);
                 done += moved;
                 tick(done, total)?;
                 if let Some(b) = budget.as_mut() {

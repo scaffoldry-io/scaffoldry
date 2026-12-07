@@ -1121,9 +1121,10 @@ async fn million_writes_purge() {
         db(move |c| c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND deleted_at IS NOT NULL", &[&s]).unwrap().get::<_, i64>(0))
     };
     let job = enqueue(&w.state.repository, "purge_expired", json!({}), "scheduler@scaffoldry.internal", None).expect("queued");
-    let (op, _) = w.just_run("purge_expired, first run: ages 100,000 rows into trash, 100 to a transaction", AGED, job, Some("SELECT count(*) FROM purge_pending WHERE done")).await;
-    assert_eq!(op.attempts, Some(1), "the retention job ran once: its lock is renewed after every page of 100 rows it ages, so no second worker takes it over");
-    assert_eq!(op.batches, Some((AGED / scaffoldry_server::purge::AGE_BATCH) as usize), "the report counts the pages of 100 that aged the rows");
+    let (op, _) = w.just_run("purge_expired, first run: ages 100,000 rows into trash, at most 100 to a transaction", AGED, job, Some("SELECT count(*) FROM purge_pending WHERE done")).await;
+    assert_eq!(op.attempts, Some(1), "the retention job ran once: its lock is renewed after every page of rows it ages, so no second worker takes it over");
+    // The pages are sized by time and hold at most 100 rows, so there are at least 1,000 of them.
+    assert!(op.batches >= Some((AGED / scaffoldry_server::purge::AGE_BATCH) as usize), "the report counts every page that aged the rows: {:?}", op.batches);
     limit_batches(&mut w.broken, &op);
     assert_eq!(aged_trashed(&w), AGED, "the aged rows are in trash");
     assert_eq!(aged_live(&w), 0, "and none is live");

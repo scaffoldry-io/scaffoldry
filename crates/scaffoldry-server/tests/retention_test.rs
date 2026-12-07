@@ -395,8 +395,39 @@ async fn the_run_counts_every_page_that_ages_records_and_every_batch_that_destro
         move |c| c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND id LIKE 'aged-%' AND deleted_at IS NOT NULL", &[&slug]).unwrap().get(0)
     });
     assert_eq!(aged, 250, "the old records are in trash");
-    // 250 aged records are three pages of 100, 100 and 50. 2,500 destroyed are three batches of 1,000, 1,000 and 500.
-    assert_eq!(result["batches"], 6, "{result}");
+    // 2,500 destroyed are three batches of 1,000, 1,000 and 500. The pages that age 250 records are sized by time, so they are at least
+    // three of 100, 100 and 50, and the first is a quarter of that.
+    assert!(result["batches"].as_i64().unwrap() >= 6, "{result}");
+}
+
+// 8c. Bulk writes phase 4: the pages that age records into trash are sized by time, like every other bulk job. A fixed 100 rows took
+// 1,108 ms on a slow CI runner, over the one-second limit on a batch. A row that takes 10 ms makes pages of about 25, a quarter second.
+#[tokio::test]
+async fn the_pages_that_age_records_are_sized_by_time() {
+    let w = world().await;
+    let (s, b) = set_class_policy(&w, json!({ "keep_trash_days": 365, "max_record_age_days": 30, "on_expiry": "trash" })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let slug = w.slug.clone();
+    w.db.run(move |c| {
+        c.execute(
+            "INSERT INTO dataset_records (id, app_slug, data, ceds_mapping, is_ferpa_sensitive, table_id, created_at) \
+             SELECT 'aged-' || lpad(g::text, 4, '0'), $1, jsonb_build_object('_table_id', 'cases', 'title', 'A' || g), '{}'::jsonb, false, 'cases', NOW() - interval '100 days' \
+             FROM generate_series(1, 250) AS g",
+            &[&slug],
+        )
+        .unwrap();
+        common::slow_and_logged(c, "dataset_records", "UPDATE", 10_000);
+    });
+    let state = w.state.clone();
+    let result = tokio::task::spawn_blocking(move || scaffoldry_server::purge::run(&state.repository, None)).await.unwrap().expect("the run");
+    let aged: i64 = w.db.run({
+        let slug = w.slug.clone();
+        move |c| c.query_one("SELECT count(*) FROM dataset_records WHERE app_slug = $1 AND id LIKE 'aged-%' AND deleted_at IS NOT NULL", &[&slug]).unwrap().get(0)
+    });
+    assert_eq!(aged, 250, "every old record is in trash");
+    // Pages of 100 would be three, each a second long. Pages of about 25 rows are ten or more.
+    assert!(result["batches"].as_i64().unwrap() >= 8, "{result}");
+    assert!(result["slowest_batch_ms"].as_f64().unwrap() < 600.0, "{result}");
 }
 
 // 9. Every `DELETE FROM` on records, history, links, comments, and file references is inside `purge::destroy`.

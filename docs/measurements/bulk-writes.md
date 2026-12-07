@@ -662,3 +662,11 @@ The flag job's slowest "batch" at 13a9f02 was 1,309.5 ms, measured between two m
 
 Over the last five runs a person's PATCH p95 during recalc was 79.9, 110.3, 92.3, 121.4 and 53.8 ms. It followed the runner: the median with no job running was 16.3, 21.0, 19.4, 21.6 and 16.4 ms. Where the sampler caught the person's own backend during a slow PATCH, it waited for the log to reach the disk. What is left is the runner's disk or the durability of a person's save, and both are the owner's decision.
 
+
+### The retention job sizes its pages by time
+
+At bdb6e14 the retention job's first run failed its limit: its slowest batch was 1,108.0 ms. Over five CI runs that batch was 1,114, 724, 899, 994 and 1,108 ms. A page that ages records into trash was a fixed 100 rows. Each row is a full trash write, about 3.8 ms on CI, so a page was about 380 ms and its tail went over a second.
+
+The query that finds a page is not the cost. Here it took 1 to 2 ms with 300,000 other rows in the table.
+
+The pages are now sized by time with `Pace`, as every other bulk job is. A page holds at most 100 rows, starts at 25 and aims at a quarter of a second. A test makes each row take 10 ms. Fixed pages of 100 were 3 batches, 2 of them over a second, the slowest 1,314 ms. Paced pages are 8 or more, each under 600 ms.
