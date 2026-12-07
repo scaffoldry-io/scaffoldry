@@ -5,6 +5,7 @@
 //! to this service layer.
 
 pub mod governance;
+pub mod lapses;
 pub mod catalog;
 pub mod authority;
 pub mod authority_changes;

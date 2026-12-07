@@ -236,10 +236,23 @@ pub fn admit(state: &SharedState, rule: &AutomationRule) -> Admission {
     ))
 }
 
+/// Who is told about a system user: the people who hold its owner now, or the owners and admins of the flow's workspace when nobody does.
+pub(crate) fn owners_of(state: &SharedState, su: &SystemUser) -> Recipients {
+    let people = members::people_of_key(&su.owner, state);
+    if !people.is_empty() {
+        return Recipients::People(people);
+    }
+    let workspace = state.engine.read().ok().and_then(|e| e.resolve_by_slug(&su.app_slug).and_then(|m| m.workspace_id.clone()));
+    match workspace {
+        Some(workspace) => Recipients::Workspace { workspace, roles: vec!["owner".to_string(), "admin".to_string()] },
+        None => Recipients::People(Vec::new()),
+    }
+}
+
 /// Tells the owner that grants lapsed. The lapse is claimed first, in one statement, so two runs cannot both send it, and a claim whose
 /// alert failed is given back so the next run tries again. A position or a group is read now, so the alert follows the seat. When
 /// nobody holds it, the owners and admins of the flow's workspace are told.
-fn tell_owner(state: &SharedState, su: &SystemUser) {
+pub(crate) fn tell_owner(state: &SharedState, su: &SystemUser) {
     let datasets: Vec<String> = match state.repository.claim_lapse_alerts(&su.flow_id) {
         Ok(d) => d.into_iter().collect::<BTreeSet<_>>().into_iter().collect(),
         Err(e) => {
@@ -249,17 +262,7 @@ fn tell_owner(state: &SharedState, su: &SystemUser) {
     };
     let Some(first) = datasets.first() else { return };
     let notice = Notice::SystemGrantLapsed { dataset: DatasetRef(first.clone()), others: Count(u32::try_from(datasets.len() - 1).unwrap_or(u32::MAX)) };
-    let people = members::people_of_key(&su.owner, state);
-    let to = if people.is_empty() {
-        let workspace = state.engine.read().ok().and_then(|e| e.resolve_by_slug(&su.app_slug).and_then(|m| m.workspace_id.clone()));
-        match workspace {
-            Some(workspace) => Recipients::Workspace { workspace, roles: vec!["owner".to_string(), "admin".to_string()] },
-            None => Recipients::People(Vec::new()),
-        }
-    } else {
-        Recipients::People(people)
-    };
-    if let Err(e) = notify(state, &to, None, &notice) {
+    if let Err(e) = notify(state, &owners_of(state, su), None, &notice) {
         eprintln!("Warning: the owner of {} could not be told its grants lapsed: {e}", su.flow_id);
         let _ = state.repository.release_lapse_alerts(&su.flow_id);
     }

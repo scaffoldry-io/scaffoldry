@@ -101,6 +101,10 @@ notices! {
     // Pilot readiness phase 6: a request for a row share was decided. The person who asked and the grantee are told. It names the dataset
     // and how many rows, never a row.
     RowShareDecided => "row_share_decided" { dataset: DatasetRef, rows: Count, approved: Flag },
+    // An automation's grant reaches its review date soon. The owner is told once, with the days left and how many other datasets go with it.
+    SystemGrantLapsing => "system_grant_lapsing" { dataset: DatasetRef, days: Count, others: Count },
+    // A condition on a person's record ends soon, or has ended. The person and the holders of the position that owns the condition are told.
+    ConditionLapsing => "condition_lapsing" { person: PersonRef, days: Count, lapsed: Flag },
 }
 
 /// Who is told.
@@ -141,7 +145,9 @@ impl Notice {
             | Notice::LabelChangeWithdrawn { .. }
             | Notice::RowShareEnded { .. }
             | Notice::SystemGrantLapsed { .. }
-            | Notice::RowShareDecided { .. } => None,
+            | Notice::RowShareDecided { .. }
+            | Notice::SystemGrantLapsing { .. }
+            | Notice::ConditionLapsing { .. } => None,
         }
     }
 }
@@ -161,6 +167,8 @@ pub const FORCED: &[(&str, &str)] = &[
     ("row_share_ended", "The end of a share of rows you own, asked for or read always reaches your inbox, so you know who reads them."),
     ("system_grant_lapsed", "A stop of an automation you own always reaches your inbox, so it does not fail unseen."),
     ("row_share_decided", "A decision on a share of rows you asked for, or that is for you, always reaches your inbox, so you know what you may read."),
+    ("system_grant_lapsing", "A warning that an automation you own will stop always reaches your inbox, so it can be renewed in time."),
+    ("condition_lapsing", "A warning that access depending on a condition ends always reaches your inbox, so it can be renewed in time."),
 ];
 
 /// The channel when neither the person nor the institution chose one.
@@ -195,6 +203,8 @@ pub fn label(kind: &str) -> &'static str {
         "label_change_withdrawn" => "A scheduled change to who may read a dataset is withdrawn",
         "row_share_ended" => "A share of rows you own, asked for or read ends",
         "row_share_decided" => "A share of rows you asked for, or that is for you, is decided",
+        "system_grant_lapsing" => "An automation you own will stop soon because its access reaches its review date",
+        "condition_lapsing" => "A condition for reading protected data ends soon, or has ended",
         "system_grant_lapsed" => "An automation you own stops because its access lapsed",
         _ => "Other notices",
     }
@@ -485,6 +495,37 @@ pub fn render(state: &SharedState, notice: &Notice) -> (String, String, Value) {
                     format!("A share of {name} was declined"),
                     format!("A share of {what} of {name} was declined. Nothing was opened. The steward's reason is on the request."),
                     link("/datasets".to_string(), json!({ "dataset": dataset.0 })),
+                )
+            }
+        }
+        Notice::SystemGrantLapsing { dataset, days, others } => {
+            let name = crate::service::catalog::name_of(state, &dataset.0).unwrap_or_else(|| "a dataset".to_string());
+            let when = if days.0 == 1 { "1 day".to_string() } else { format!("{} days", days.0) };
+            let more = match others.0 {
+                0 => String::new(),
+                1 => " and 1 other dataset".to_string(),
+                n => format!(" and {n} other datasets"),
+            };
+            (
+                format!("An automation stops in {when}: access to {name} reaches its review date"),
+                format!("An automation you own loses its access to {name}{more} in {when}, when a grant reaches its review date. Someone who holds that access can approve a grant with a new date before then."),
+                link("/datasets".to_string(), json!({ "dataset": dataset.0 })),
+            )
+        }
+        Notice::ConditionLapsing { person, days, lapsed } => {
+            let who = person_name(state, &person.0);
+            if lapsed.0 {
+                (
+                    format!("A condition of {who} has lapsed"),
+                    format!("A condition {who} needs to read some protected data has lapsed. That data is closed to them until the condition is renewed."),
+                    link("/settings".to_string(), json!({})),
+                )
+            } else {
+                let when = if days.0 == 1 { "1 day".to_string() } else { format!("{} days", days.0) };
+                (
+                    format!("A condition of {who} ends in {when}"),
+                    format!("A condition {who} needs to read some protected data ends in {when}. Renew it before then, or that data closes to them."),
+                    link("/settings".to_string(), json!({})),
                 )
             }
         }

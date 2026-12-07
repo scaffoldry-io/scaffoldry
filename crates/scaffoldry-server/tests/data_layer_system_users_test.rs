@@ -530,3 +530,38 @@ async fn a_revoked_grant_stops_the_run_and_is_in_the_ledger() {
     let (s, _) = send(&w.app, "POST", &uri, OWNER, Some(json!({ "reason": "Twice" }))).await;
     assert_eq!(s, StatusCode::CONFLICT);
 }
+
+// 10. Pilot readiness phase 6: the owner is told before a grant reaches its review date, once. A grant that lapses on a flow that never runs
+// again is still told, by the job, once. It was told only when a run met it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_is_told_before_a_grant_lapses_and_when_it_has_with_no_run() {
+    let w = world().await;
+    student(&w, "ada@state.edu", json!({}));
+    let flow = install(&w, open_aid_file(&w));
+    assert_eq!(register(&w, &flow, person(OWNER)).await.0, StatusCode::CREATED);
+    grant_all(&w, &flow).await;
+    let remind = |w: &World| {
+        let state = w.state.clone();
+        async move { tokio::task::spawn_blocking(move || scaffoldry_server::service::lapses::remind_due(&state, chrono::Utc::now())).await.unwrap().unwrap() }
+    };
+    remind(&w).await;
+    assert!(notices(&w, "system_grant_lapsing").is_empty(), "ninety days away is too early to remind");
+
+    let id = flow.id.clone();
+    w.db.run(move |c| c.execute("UPDATE system_grants SET review_by = NOW() + interval '10 days' WHERE flow_id = $1", &[&id]).unwrap());
+    remind(&w).await;
+    let told = notices(&w, "system_grant_lapsing");
+    assert!(!told.is_empty() && told.iter().all(|t| t == OWNER), "the owner is told: {told:?}");
+    let datasets: i64 = w.db.run(|c| c.query_one("SELECT count(DISTINCT dataset_id) FROM system_grants", &[]).unwrap().get(0));
+    assert_eq!(told.len(), 1, "one notice for the flow, however many of its {datasets} datasets lapse");
+    remind(&w).await;
+    assert_eq!(notices(&w, "system_grant_lapsing").len(), 1, "a reminder is sent once");
+
+    lapse(&w, &flow.id);
+    remind(&w).await;
+    assert_eq!(notices(&w, "system_grant_lapsed"), vec![OWNER.to_string()], "the job tells the owner, with no run");
+    remind(&w).await;
+    let inst = run(&w, &flow, "run-10");
+    assert!(inst.log[0].starts_with("system_user_lapsed:"), "{:?}", inst.log);
+    assert_eq!(notices(&w, "system_grant_lapsed").len(), 1, "and once, whether the job or a run meets it");
+}

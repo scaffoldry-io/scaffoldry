@@ -95,6 +95,9 @@ fn grant_columns() -> String {
     )
 }
 
+/// A grant whose owner is reminded: its id, its flow, its dataset and its review date.
+pub type GrantReminder = (Uuid, String, String, chrono::DateTime<chrono::Utc>);
+
 impl PostgresRepository {
     pub fn system_user(&self, flow_id: &str) -> Result<Option<SystemUser>, RepositoryError> {
         let flow_id = flow_id.to_string();
@@ -184,6 +187,41 @@ impl PostgresRepository {
             .iter()
             .map(|r| r.get(0))
             .collect())
+        })
+    }
+
+    /// The flows with a grant that has lapsed and whose owner was not told yet (pilot readiness phase 6).
+    pub fn flows_with_untold_lapses(&self, limit: i64) -> Result<Vec<String>, RepositoryError> {
+        self.with_client(move |c| {
+            Ok(c.query(
+                "SELECT DISTINCT flow_id FROM system_grants WHERE status = 'Active' AND review_by <= NOW() AND lapse_notified_at IS NULL ORDER BY flow_id LIMIT $1",
+                &[&limit],
+            )?
+            .iter()
+            .map(|r| r.get(0))
+            .collect())
+        })
+    }
+
+    /// Claims the live grants whose review date comes within `days` and whose owner was not reminded.
+    pub fn claim_grant_reminders(&self, days: i32) -> Result<Vec<GrantReminder>, RepositoryError> {
+        self.with_client(move |c| {
+            Ok(c.query(
+                "UPDATE system_grants SET reminded_at = NOW() WHERE status = 'Active' AND reminded_at IS NULL AND review_by > NOW() \
+                 AND review_by <= NOW() + make_interval(days => $1) RETURNING id, flow_id, dataset_id, review_by",
+                &[&days],
+            )?
+            .iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+            .collect())
+        })
+    }
+
+    /// Gives back reminders that could not be sent.
+    pub fn release_grant_reminders(&self, ids: Vec<Uuid>) -> Result<(), RepositoryError> {
+        self.with_client(move |c| {
+            c.execute("UPDATE system_grants SET reminded_at = NULL WHERE id = ANY($1)", &[&ids])?;
+            Ok(())
         })
     }
 

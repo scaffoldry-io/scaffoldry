@@ -300,6 +300,14 @@ pub static JOB_KINDS: &[JobKind] = &[
         run: crate::service::label_changes::schedule::apply_job,
     },
     JobKind {
+        name: "remind_lapses",
+        title: "Warning of access that lapses",
+        description: "Tells the owner of an automation before a grant reaches its review date and once it has, and tells a person and the condition's owners before a condition ends and once it has. It changes no access.",
+        max_attempts: 3,
+        max_concurrent: 1,
+        run: crate::service::lapses::remind_job,
+    },
+    JobKind {
         name: "end_row_shares",
         title: "Ending row shares on their dates",
         description: "Ends each approved row share whose date has come, once, with one ledger entry, and tells the owners of the rows.",
