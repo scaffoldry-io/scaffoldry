@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiClient, type CreatedShare, type ShareOptions, type ShareRow } from "./api";
 import { Banner } from "./ui/Banner";
+import { RowShareDrawer } from "./RowShareDrawer";
 
 const buttonClass = "px-3 py-1.5 text-sm font-medium rounded border border-gray-300 dark:border-gray-700 disabled:opacity-50";
 
@@ -17,7 +18,16 @@ const day = (iso: string) => iso.slice(0, 10);
  * Makes and revokes the shared links of one view. The link is shown once, when it is made: the server keeps only its hash, so
  * a list cannot show it again. Only the scopes a Platform Admin turned on are offered.
  */
-export function ShareDialog({ appSlug, viewId, viewName }: { appSlug: string; viewId: string; viewName: string }) {
+export interface ShareDialogProps {
+  appSlug: string;
+  viewId: string;
+  viewName: string;
+  datasetId?: string;
+  recordIds?: string[];
+  availableFields?: string[];
+}
+
+export function ShareDialog({ appSlug, viewId, viewName, datasetId, recordIds, availableFields }: ShareDialogProps) {
   const [shares, setShares] = useState<ShareRow[] | null>(null);
   const [options, setOptions] = useState<ShareOptions | null>(null);
   const [scope, setScope] = useState("institution");
@@ -26,6 +36,7 @@ export function ShareDialog({ appSlug, viewId, viewName }: { appSlug: string; vi
   const [made, setMade] = useState<CreatedShare | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [rowShareOpen, setRowShareOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -142,6 +153,26 @@ export function ShareDialog({ appSlug, viewId, viewName }: { appSlug: string; vi
           </ul>
         )}
       </div>
+
+      {datasetId && (
+        <div className="border-t border-gray-200 dark:border-gray-800 pt-3 space-y-2">
+          <h3 className="font-medium">Row shares</h3>
+          <p className="text-slate-600">
+            Share specific rows with one person for a limited time. Requests beyond their normal access go to a steward.
+          </p>
+          <button type="button" className={buttonClass} onClick={() => setRowShareOpen(true)}>
+            Share specific rows
+          </button>
+          <RowShareDrawer
+            open={rowShareOpen}
+            onClose={() => setRowShareOpen(false)}
+            datasetId={datasetId}
+            datasetLabel={viewName}
+            recordIds={recordIds ?? []}
+            availableFields={availableFields}
+          />
+        </div>
+      )}
     </section>
   );
 }
