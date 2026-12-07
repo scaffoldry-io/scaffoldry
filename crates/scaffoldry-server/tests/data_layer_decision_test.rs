@@ -753,3 +753,37 @@ async fn a_steward_may_change_a_proposal_and_the_approvals_start_again() {
     assert!(tags_of_row(&w, &a).is_empty());
     assert_eq!(tags_of_row(&w, &b_row), vec!["phi".to_string()], "the row left out is still tagged");
 }
+
+// 10. Pilot readiness phase 6: a change held for new work only applies by itself once the open work ends. The job that applies scheduled
+// changes looks at held ones too. A person had to call the apply route, and a change nobody remembered stayed held.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_change_applies_by_itself_once_the_open_work_ends() {
+    let w = world().await;
+    let dataset = live_app(&w).await;
+    let chem = row(&w, "chem", w.chemistry, None).await;
+    open_work(&w, OUTSIDER, &chem);
+    let (s, made) = propose_tags(&w, &dataset, &w.steward, &["phi"], &[], &[&chem]).await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    let (s, b) = decide(&w, &w.steward, &id, json!({ "decision": "approve", "reason": "Let the work finish", "open_work": "new_work_only" })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["status"], "Approved", "{b}");
+    let entries = |w: &World| -> i64 { w.db.run(|c| c.query_one("SELECT count(*) FROM governance_ledger WHERE decision_type = 'DataLabelChanged'", &[]).unwrap().get(0)) };
+    let before = entries(&w);
+    let run = |w: &World| {
+        let state = w.state.clone();
+        async move { tokio::task::spawn_blocking(move || scaffoldry_server::service::label_changes::schedule::apply_due(&state, chrono::Utc::now())).await.unwrap().unwrap() }
+    };
+
+    assert_eq!(run(&w).await, 0, "the work is still open, so the change stays held");
+    assert!(tags_of_row(&w, &chem).is_empty());
+
+    close_work(&w);
+    assert_eq!(run(&w).await, 1, "the work has ended, so the job applies it");
+    assert_eq!(tags_of_row(&w, &chem), vec!["phi".to_string()]);
+    assert_eq!(entries(&w), before + 1, "one ledger entry");
+    let (s, b) = rest(&w.app, "GET", &format!("/api/v1/data/label-changes/{id}"), &w.steward, None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["change"]["status"], "Applied", "{b}");
+    assert_eq!(run(&w).await, 0, "a change is applied once");
+}

@@ -327,6 +327,11 @@ impl PostgresRepository {
         self.with_client(move |c| Ok(changes::due(c, &now, limit)?))
     }
 
+    /// Changes approved and held for new work only.
+    pub fn held_label_changes(&self, limit: i64) -> Result<Vec<Uuid>, RepositoryError> {
+        self.with_client(move |c| Ok(changes::held(c, limit)?))
+    }
+
     /// Whether another row of the table already carries one of these tags.
     pub fn label_others_carry(&self, app: &str, table: &str, tags: Vec<String>, except: Vec<String>) -> Result<bool, RepositoryError> {
         let (app, table) = (app.to_string(), table.to_string());

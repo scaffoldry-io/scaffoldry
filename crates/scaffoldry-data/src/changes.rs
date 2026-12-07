@@ -183,6 +183,11 @@ pub fn due<C: GenericClient>(c: &mut C, now: &str, limit: i64) -> Result<Vec<Uui
     .collect())
 }
 
+/// Changes approved and held for new work only, oldest decision first. Each applies once nobody is locked out of open work by it.
+pub fn held<C: GenericClient>(c: &mut C, limit: i64) -> Result<Vec<Uuid>, postgres::Error> {
+    Ok(c.query("SELECT id FROM label_changes WHERE status = 'Approved' AND open_work = 'new_work_only' ORDER BY decided_at, id LIMIT $1", &[&limit])?.iter().map(|r| r.get(0)).collect())
+}
+
 /// Whether a live row of the table that is not one of `except` already carries one of `tags`. An exception that waives a category for a
 /// dataset would open such a row, so the steward is told it cannot be granted.
 pub fn others_carry<C: GenericClient>(c: &mut C, app_slug: &str, table_id: &str, tags: &[String], except: &[String]) -> Result<bool, postgres::Error> {

@@ -553,7 +553,8 @@ fn apply_one(state: &SharedState, id: Uuid) -> Result<bool, String> {
     Ok(matches!(state.repository.decide_label_change(req).map_err(storage)?, DecideOutcome::Applied { .. }))
 }
 
-/// Applies each scheduled change whose plan was approved and whose date is `now` or earlier. Returns how many it applied. The time is an
+/// Applies each scheduled change whose plan was approved and whose date is `now` or earlier, and each held change whose open work has
+/// ended. Returns how many it applied. The time is an
 /// argument, so a test never waits for a date.
 pub fn apply_due(state: &SharedState, now: DateTime<Utc>) -> Result<usize, String> {
     let due = state.repository.due_label_changes(&rfc3339(now), BATCH).map_err(|e| e.to_string())?;
@@ -563,6 +564,16 @@ pub fn apply_due(state: &SharedState, now: DateTime<Utc>) -> Result<usize, Strin
             Ok(true) => applied += 1,
             Ok(false) => {}
             Err(e) => eprintln!("Warning: label change {id} could not be applied on its date: {e}"),
+        }
+    }
+    // A change held for new work only applies once the open work on its rows has ended (pilot readiness phase 6).
+    for id in state.repository.held_label_changes(BATCH).map_err(|e| e.to_string())? {
+        let Some(change) = state.repository.label_change(id).map_err(|e| e.to_string())? else { continue };
+        let Some(row) = state.repository.catalog_row(&change.dataset_id).map_err(|e| e.to_string())? else { continue };
+        match super::release(change, &row, JOB_ACTOR, state) {
+            Ok(_) => applied += 1,
+            Err(crate::service::ServiceError::Conflict(_)) => {}
+            Err(e) => eprintln!("Warning: held label change {id} could not be applied: {e:?}"),
         }
     }
     Ok(applied)

@@ -294,7 +294,7 @@ pub static JOB_KINDS: &[JobKind] = &[
     JobKind {
         name: "apply_label_changes",
         title: "Applying scheduled label changes",
-        description: "Applies each scheduled change to who may read a dataset whose date has come and whose plan the steward approved, once, with one ledger entry, and decides nothing.",
+        description: "Applies each scheduled change to who may read a dataset whose date has come and whose plan the steward approved, and each change held for new work only whose open work has ended, once, with one ledger entry, and decides nothing.",
         max_attempts: 3,
         max_concurrent: 1,
         run: crate::service::label_changes::schedule::apply_job,

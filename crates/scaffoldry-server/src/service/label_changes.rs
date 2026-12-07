@@ -898,11 +898,17 @@ fn open_work_of(body: &Value) -> Result<Option<String>, ServiceError> {
 /// ended. It adds no approval.
 pub fn apply(caller: &AuthUser, id: &str, state: &SharedState) -> Result<Value, ServiceError> {
     let (change, row) = load(caller, id, state)?;
+    release(change, &row, &caller.eppn, state)
+}
+
+/// Applies a held change once nobody is locked out by it, for the apply route and for the job that applies changes by themselves
+/// (pilot readiness phase 6). A change that still locks someone out is a conflict and changes nothing.
+pub(crate) fn release(change: Change, row: &CatalogRow, by: &str, state: &SharedState) -> Result<Value, ServiceError> {
     if change.status != "Approved" {
         return Err(ServiceError::Conflict(format!("This change is {}. Only a change that was approved and held is applied here", change.status.to_lowercase())));
     }
     let cats = state.sensitivity_categories();
-    let ask = ask_of(&change, &row, state)?;
+    let ask = ask_of(&change, row, state)?;
     let locked = work(&ask, &cats, state)?.locked.len();
     if locked > 0 {
         return Err(ServiceError::Conflict(format!("{locked} people still have open work that this change would stop. It applies when that work has ended")));
@@ -910,7 +916,7 @@ pub fn apply(caller: &AuthUser, id: &str, state: &SharedState) -> Result<Value, 
     let note = format!("Applied after the open work ended. {}", change.decision_note.clone().unwrap_or_default());
     let req = DecideReq {
         id: change.id,
-        by: caller.eppn.clone(),
+        by: by.to_string(),
         note: note.chars().take(500).collect(),
         open_work: change.open_work.clone(),
         needs: 0,
@@ -920,7 +926,7 @@ pub fn apply(caller: &AuthUser, id: &str, state: &SharedState) -> Result<Value, 
         schedule: None,
         date: None,
         plan: plan_of(&ask)?,
-        ledger: ledger_of(change.id, &ask, &caller.eppn, &note.chars().take(500).collect::<String>()),
+        ledger: ledger_of(change.id, &ask, by, &note.chars().take(500).collect::<String>()),
     };
     let out = state.repository.decide_label_change(req).map_err(storage)?;
     outcome(change.id, out, 0, change.open_work.clone())
