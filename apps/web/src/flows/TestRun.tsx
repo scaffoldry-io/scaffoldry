@@ -99,7 +99,9 @@ export function TestRunPanel({ flow, onTrace }: { flow: WorkflowAutomationRule; 
         <div className="space-y-1">
           {result.first_failure && (
             <p role="alert" className="text-rose-700 dark:text-rose-300 font-semibold">
-              Step {numberOf(result.first_failure.path)} failed: {result.first_failure.reason}
+              {result.first_failure.path.length === 0
+                ? `The flow would not run: ${result.first_failure.reason}`
+                : `Step ${numberOf(result.first_failure.path)} failed: ${result.first_failure.reason}`}
             </p>
           )}
           <p className="text-slate-600 dark:text-slate-400">

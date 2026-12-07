@@ -565,3 +565,43 @@ async fn the_owner_is_told_before_a_grant_lapses_and_when_it_has_with_no_run() {
     assert!(inst.log[0].starts_with("system_user_lapsed:"), "{:?}", inst.log);
     assert_eq!(notices(&w, "system_grant_lapsed").len(), 1, "and once, whether the job or a run meets it");
 }
+
+/// A dry run of the flow, as the test-run route makes one: nothing is written, started or sent.
+fn dry(w: &World, flow: &AutomationRule, trigger: &DatasetRecord) -> flows::TestRun {
+    flows::test_run(&w.state, flow, Some(trigger), ADMIN, &serde_json::Map::new(), &|_| Vec::new())
+}
+
+fn dry_reason(t: &flows::TestRun) -> String {
+    t.first_failure.as_ref().map(|f| f.2.clone()).unwrap_or_default()
+}
+
+// 11. A dry run checks what a real run checks: the system user's grants and its category gates. It tells nobody, even of a lapse.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dry_run_checks_the_system_users_grants_and_category_gates() {
+    let w = world().await;
+    student(&w, "ada@state.edu", json!({}));
+    let trigger = application(&w, "ada@state.edu");
+    let flow = install(&w, open_aid_file(&w));
+    assert_eq!(register(&w, &flow, person(OWNER)).await.0, StatusCode::CREATED);
+
+    let t = dry(&w, &flow, &trigger);
+    assert!(dry_reason(&t).starts_with("system_user_not_granted:"), "{:?}", t.first_failure);
+    assert_eq!(t.writes, 0);
+
+    grant_all(&w, &flow).await;
+    let t = dry(&w, &flow, &trigger);
+    assert!(t.first_failure.is_none(), "every grant is held: {:?}", t.first_failure);
+
+    lapse(&w, &flow.id);
+    let t = dry(&w, &flow, &trigger);
+    assert!(dry_reason(&t).starts_with("system_user_lapsed:"), "{:?}", t.first_failure);
+    assert!(notices(&w, "system_grant_lapsed").is_empty(), "a dry run tells nobody");
+
+    // A trigger row in a category the system user does not hold stops the dry run, as it stops a real one.
+    grant_all(&w, &flow).await;
+    w.state.settings.write().unwrap().insert("sensitivity.categories".to_string(), json!([{ "id": "phi", "name": "PHI", "protected": true, "detectors": [], "requires": [{ "position": "registrar", "reach": "unit_and_below" }] }]));
+    let tagged = insert(&w, &w.source, json!({ "_table_id": "applications", "name": "Ada Okoro", "email": "ada@state.edu", "program": "Physics PhD", "status": "Admitted", "_tags": ["phi"] }));
+    let t = dry(&w, &flow, &tagged);
+    assert!(dry_reason(&t).starts_with("system_user_category:"), "{:?}", t.first_failure);
+    assert_eq!(run(&w, &flow, "run-11").status, ProcessStatus::Completed, "the untagged trigger still runs");
+}
