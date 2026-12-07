@@ -801,8 +801,13 @@ export const AppBuilder: React.FC<AppBuilderProps> = ({
         version,
       };
       const { status, data } = await apiClient.updateApp(app.slug, body);
+      const canvasChanged = JSON.stringify(pages) !== JSON.stringify(startPages);
       if (status === 202) {
-        setSaveStatus("Submitted for approval. The app is not live until someone approves it.");
+        setSaveStatus(
+          canvasChanged
+            ? "Submitted for approval. Page layout changes on the canvas are not included."
+            : "Submitted for approval. The app is not live until someone approves it."
+        );
         return;
       }
       const saved: RegisteredApp = {
@@ -812,7 +817,6 @@ export const AppBuilder: React.FC<AppBuilderProps> = ({
         updatedAt: "Just now",
       };
       if (onSaveApp) onSaveApp(saved);
-      const canvasChanged = JSON.stringify(pages) !== JSON.stringify(startPages);
       setSaveStatus(canvasChanged ? "Saved. Page layout changes on the canvas are not stored yet." : "Saved");
       setTimeout(() => setSaveStatus(null), 5000);
     } catch (e) {
@@ -1832,6 +1836,7 @@ export const AppBuilder: React.FC<AppBuilderProps> = ({
                   isOpen={isCsvModalOpen}
                   onClose={() => setIsCsvModalOpen(false)}
                   activeTable={activeTable}
+                  appSlug={app.slug}
                   csvRawText={csvRawText}
                   onParseCsvText={handleParseCsvText}
                   csvParsedHeaders={csvParsedHeaders}
@@ -1925,6 +1930,9 @@ export const AppBuilder: React.FC<AppBuilderProps> = ({
             {/* Visual Component Canvas */}
             <main className="flex-1 overflow-y-auto p-6 bg-slate-100/60 dark:bg-slate-950/40">
               <div className="max-w-6xl mx-auto space-y-6">
+                <Banner kind="info" label="Canvas layout notice">
+                  This canvas is a preview. Page layout changes are not stored on the server yet.
+                </Banner>
                 {pages.length === 0 && (
                   <EmptyState
                     title="No pages yet"
@@ -2314,16 +2322,29 @@ export const AppBuilder: React.FC<AppBuilderProps> = ({
                     </div>
                     <div className="grid grid-cols-2 gap-4 text-xs">
                       <div>
-                        <label className="font-semibold text-slate-600 dark:text-slate-300">Custom Domain Host</label>
+                        <label htmlFor="custom-domain-input" className="font-semibold text-slate-600 dark:text-slate-300">
+                          Custom Domain Host
+                        </label>
                         <input
+                          id="custom-domain-input"
                           type="text"
-                          defaultValue={app.customDomain}
-                          className="mt-1 w-full px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+                          value={app.customDomain || ""}
+                          placeholder="Not configured"
+                          disabled
+                          readOnly
+                          aria-describedby="custom-domain-notice"
+                          className="mt-1 w-full px-3 py-1.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 font-mono text-slate-500 cursor-not-allowed"
                         />
+                        <p id="custom-domain-notice" className="mt-1 text-slate-400">
+                          Custom domains cannot be changed here. Use the publish workflow to set a custom domain.
+                        </p>
                       </div>
                       <div>
-                        <label className="font-semibold text-slate-600 dark:text-slate-300">Published URL Path</label>
+                        <label htmlFor="published-url-input" className="font-semibold text-slate-600 dark:text-slate-300">
+                          Published URL Path
+                        </label>
                         <input
+                          id="published-url-input"
                           type="text"
                           readOnly
                           value={`/app/${app.slug}`}
