@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiClient, type AdminFlow, type AdminFlows } from "../api";
-import { ConfirmAction, EmptyState, ErrorState, PageHeader, Skeleton } from "../ui";
+import { ConfirmAction, Drawer, EmptyState, ErrorState, PageHeader, Skeleton } from "../ui";
+import { FlowSystemUserPanel } from "./FlowSystemUserPanel";
 
 const buttonClass = "px-3 py-1.5 text-sm font-medium rounded border border-gray-300 dark:border-gray-700 disabled:opacity-50";
 
@@ -18,6 +19,7 @@ export function Flows() {
   const [crosses, setCrosses] = useState(false);
   const [sensitive, setSensitive] = useState(false);
   const [act, setAct] = useState<AdminFlow | null>(null);
+  const [systemUserFlow, setSystemUserFlow] = useState<AdminFlow | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -91,9 +93,14 @@ export function Flows() {
                   <td className="pr-3">{`${f.failures_last_7_days} of ${f.runs_last_7_days}`}</td>
                   <td className="pr-3 font-semibold">{f.state}</td>
                   <td>
-                    <button type="button" className={buttonClass} aria-label={`${f.state === "Disabled" ? "Enable" : "Disable"} ${f.name}`} onClick={() => setAct(f)}>
-                      {f.state === "Disabled" ? "Enable" : "Disable"}
-                    </button>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" className={buttonClass} aria-label={`${f.state === "Disabled" ? "Enable" : "Disable"} ${f.name}`} onClick={() => setAct(f)}>
+                        {f.state === "Disabled" ? "Enable" : "Disable"}
+                      </button>
+                      <button type="button" className={buttonClass} aria-label={`System user for ${f.name}`} onClick={() => setSystemUserFlow(f)}>
+                        System user
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -122,6 +129,21 @@ export function Flows() {
           />
         </div>
       )}
+
+      <Drawer
+        open={systemUserFlow !== null}
+        onClose={() => setSystemUserFlow(null)}
+        title={systemUserFlow ? `System user: ${systemUserFlow.name}` : "System user"}
+        testId="flow-system-user-drawer"
+      >
+        {systemUserFlow && (
+          <FlowSystemUserPanel
+            flowId={systemUserFlow.rule_id}
+            flowName={systemUserFlow.name}
+            appSlug={systemUserFlow.app_slug}
+          />
+        )}
+      </Drawer>
     </div>
   );
 }

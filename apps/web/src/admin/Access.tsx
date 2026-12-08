@@ -7,8 +7,18 @@ import { AccessObjects } from "./AccessObjects";
 import { AccessPeople } from "./AccessPeople";
 import { AccessReviews } from "./AccessReviews";
 import { AccessReceipts } from "./AccessReceipts";
+import { RowSharesPanel } from "./RowSharesPanel";
+import { AudienceAcceptancePanel } from "./AudienceAcceptancePanel";
 
-type TabId = "hierarchies" | "grants" | "objects" | "people" | "reviews" | "receipts";
+type TabId =
+  | "hierarchies"
+  | "grants"
+  | "objects"
+  | "people"
+  | "reviews"
+  | "row-shares"
+  | "audience"
+  | "receipts";
 
 export interface AccessViewer {
   eppn: string;
@@ -49,6 +59,8 @@ export function Access() {
     { id: "objects", label: "Objects" },
     { id: "people", label: "People" },
     { id: "reviews", label: "Reviews" },
+    { id: "row-shares", label: "Row shares" },
+    { id: "audience", label: "Audience acceptances" },
     ...(viewer.platform ? [{ id: "receipts" as const, label: "Receipts" }] : []),
   ];
 
@@ -61,6 +73,8 @@ export function Access() {
       {tab === "objects" && <AccessObjects />}
       {tab === "people" && <AccessPeople />}
       {tab === "reviews" && <AccessReviews />}
+      {tab === "row-shares" && <RowSharesPanel />}
+      {tab === "audience" && <AudienceAcceptancePanel />}
       {tab === "receipts" && <AccessReceipts />}
     </div>
   );

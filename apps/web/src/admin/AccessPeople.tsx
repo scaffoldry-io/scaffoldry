@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { apiClient, type AccessExplainGrant, type AccessExplanation } from "../api";
-import { ErrorState } from "../ui";
+import { Drawer, ErrorState } from "../ui";
 import { grantSentence } from "./accessSentences";
+import { PersonConditionsEditor } from "./PersonConditionsEditor";
 
 const inputClass =
   "w-full text-sm rounded border border-gray-300 dark:border-gray-700 p-2 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100";
@@ -66,6 +67,7 @@ export function AccessPeople() {
   const [object, setObject] = useState("");
   const [result, setResult] = useState<AccessExplanation | null>(null);
   const [summary, setSummary] = useState<{ grants: number } | null>(null);
+  const [conditionsOpen, setConditionsOpen] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
   useEffect(() => {
@@ -95,6 +97,7 @@ export function AccessPeople() {
     if (!chosen) return;
     let live = true;
     setResult(null);
+    setConditionsOpen(false);
     apiClient
       .accessReviewPerson(chosen.eppn)
       .then((r) => live && setSummary({ grants: r.grants.length }))
@@ -149,9 +152,18 @@ export function AccessPeople() {
       {error !== null && <ErrorState error={error} />}
       {chosen && (
         <section className="space-y-4" aria-label={`Access of ${chosen.name}`}>
-          <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-            {chosen.name} <span className="font-normal text-gray-500">{chosen.eppn}</span>
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+              {chosen.name} <span className="font-normal text-gray-500">{chosen.eppn}</span>
+            </h3>
+            <button
+              type="button"
+              onClick={() => setConditionsOpen(true)}
+              className="px-3 py-1.5 text-xs font-medium rounded border border-gray-300 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800"
+            >
+              Manage conditions
+            </button>
+          </div>
           {summary && <p className="text-sm text-gray-600 dark:text-gray-400">{summary.grants} {summary.grants === 1 ? "grant" : "grants"} held.</p>}
           <div className="flex items-end gap-3">
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 flex-1 max-w-md">
@@ -186,6 +198,14 @@ export function AccessPeople() {
           )}
         </section>
       )}
+      <Drawer
+        open={conditionsOpen && chosen !== null}
+        onClose={() => setConditionsOpen(false)}
+        title={chosen ? `Conditions for ${chosen.name}` : "Person conditions"}
+        testId="person-conditions-drawer"
+      >
+        {chosen && <PersonConditionsEditor eppn={chosen.eppn} personName={chosen.name} />}
+      </Drawer>
     </div>
   );
 }
