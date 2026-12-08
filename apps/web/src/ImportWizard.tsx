@@ -24,6 +24,8 @@ export interface ImportWizardProps {
   isOpen: boolean;
   onClose: () => void;
   activeTable: AppTable;
+  /** Optional full list of workbook tables so the user can choose a target table. */
+  tables?: AppTable[];
   appSlug?: string;
   initialText?: string;
   onImportComplete?: (recordsWritten: number, rejectedCount: number) => void;
@@ -126,7 +128,8 @@ function formatBytes(size: number): string {
 export const ImportWizard: React.FC<ImportWizardProps> = ({
   isOpen,
   onClose,
-  activeTable,
+  activeTable: initialActiveTable,
+  tables,
   appSlug,
   initialText = "",
   onImportComplete,
@@ -139,6 +142,11 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
   setCsvFieldMapping,
   onExecuteCsvImport,
 }) => {
+  const [selectedTableId, setSelectedTableId] = useState<string>(initialActiveTable.id);
+  useEffect(() => {
+    setSelectedTableId(initialActiveTable.id);
+  }, [initialActiveTable.id, isOpen]);
+  const activeTable = (tables && tables.find((t) => t.id === selectedTableId)) || initialActiveTable;
   const [step, setStep] = useState<WizardStep>("file");
   const [text, setText] = useState<string>(csvRawText ?? initialText);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -631,6 +639,30 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
           <div className="space-y-4">
             {stepError !== null && (
               <ErrorState error={stepError} onRetry={() => void handleUploadAndAnalyze()} />
+            )}
+
+            {tables && tables.length > 1 && (
+              <div>
+                <label
+                  htmlFor="import-target-table-select"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Target table:
+                </label>
+                <select
+                  id="import-target-table-select"
+                  data-testid="import-target-table-select"
+                  value={activeTable.id}
+                  onChange={(e) => setSelectedTableId(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                >
+                  {tables.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
 
             <div>

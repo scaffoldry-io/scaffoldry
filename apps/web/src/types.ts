@@ -148,7 +148,7 @@ export interface FieldSpec {
   link_cardinality?: "One" | "Many";
   link_related_field?: string;
   formula_expression?: string;
-  rollup_function?: "sum" | "avg" | "min" | "max" | "count" | "concat";
+  rollup_function?: "sum" | "avg" | "min" | "max" | "count" | "count_distinct" | "concat";
   select_options?: (SelectOption | string)[];
   currency_symbol?: string;
   precision?: number;
@@ -300,6 +300,7 @@ export interface AppManifest {
   status?: "Published" | "Collaborating" | "Draft";
   workspace_id?: string;
   access?: AccessManifest;
+  version?: number;
 }
 
 export interface Workspace {

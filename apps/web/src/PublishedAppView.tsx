@@ -108,10 +108,15 @@ export const PublishedAppView: React.FC<PublishedAppViewProps> = ({
   onBackToDesk,
   upcomingChanges: providedUpcoming,
 }) => {
-  const pages = navPages(app);
+  const [localApp, setLocalApp] = useState<RegisteredApp>(app);
+  useEffect(() => {
+    setLocalApp(app);
+  }, [app]);
+
+  const pages = navPages(localApp);
   const [pageId, setPageId] = useState<string | null>(null);
   const [loadedUpcoming, setLoadedUpcoming] = useState<UpcomingLabelChange[]>([]);
-  const primaryTableId = app.manifest.views?.[0]?.table_id ?? app.manifest.tables?.[0]?.id ?? null;
+  const primaryTableId = localApp.manifest.views?.[0]?.table_id ?? localApp.manifest.tables?.[0]?.id ?? null;
 
   useEffect(() => {
     if (providedUpcoming !== undefined || !primaryTableId) {
@@ -120,7 +125,7 @@ export const PublishedAppView: React.FC<PublishedAppViewProps> = ({
     }
     let live = true;
     dataGovernanceApi
-      .listTableRecords(app.slug, primaryTableId)
+      .listTableRecords(localApp.slug, primaryTableId)
       .then((res) => {
         if (live) setLoadedUpcoming(Array.isArray(res?.upcoming_changes) ? res.upcoming_changes : []);
       })
@@ -130,11 +135,24 @@ export const PublishedAppView: React.FC<PublishedAppViewProps> = ({
     return () => {
       live = false;
     };
-  }, [app.slug, primaryTableId, providedUpcoming]);
+  }, [localApp.slug, primaryTableId, providedUpcoming]);
 
   const upcomingChanges = providedUpcoming ?? loadedUpcoming;
   const open = pages.find((p) => p.id === (pageId ?? pages[0]?.id));
-  const workspace = <MultiViewWorkspace app={app} onBack={() => onBackToDesk?.()} onOpenStudio={() => onOpenBuilder?.(app.slug)} />;
+  const workspace = (
+    <MultiViewWorkspace
+      app={localApp}
+      onBack={() => onBackToDesk?.()}
+      onOpenStudio={() => onOpenBuilder?.(localApp.slug)}
+      onManifestUpdated={(updatedManifest) => {
+        setLocalApp((prev) => ({
+          ...prev,
+          title: updatedManifest.title || prev.title,
+          manifest: updatedManifest,
+        }));
+      }}
+    />
+  );
   return (
     <div data-testid="published-app-runtime" className="min-h-screen bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-on-surface)]">
       {upcomingChanges.length > 0 && (
@@ -184,10 +202,10 @@ export const PublishedAppView: React.FC<PublishedAppViewProps> = ({
       )}
       {open?.custom ? (
         <div className="px-6 py-5">
-          <PageFrame key={open.id} appSlug={app.slug} pageId={open.id} />
+          <PageFrame key={open.id} appSlug={localApp.slug} pageId={open.id} />
         </div>
       ) : open?.viewId ? (
-        <ViewPage key={open.id} app={app} viewId={open.viewId} fallback={workspace} />
+        <ViewPage key={open.id} app={localApp} viewId={open.viewId} fallback={workspace} />
       ) : (
         workspace
       )}

@@ -35,7 +35,7 @@ export interface LinkedRecordsProps {
   /** Writes the field. Unlink sends the ids that remain. */
   onChange: (next: string[]) => void;
   /** Opens a linked record's drawer. Without it there is no Open button. */
-  onOpen?: (tableId: string, id: string) => void;
+  onOpen?: (tableId: string, id: string, targetAppSlug?: string) => void;
 }
 
 /**
@@ -87,12 +87,17 @@ export function LinkedRecords({ field, target, value, onChange, onOpen }: Linked
                   </td>
                 )}
                 <td className="px-2 py-1 text-right whitespace-nowrap">
-                  {onOpen && record && target && (
-                    <button type="button" className="underline mr-2" aria-label={`Open ${label}`} onClick={() => onOpen(target.id, id)}>
+                  {onOpen && (target?.id || field.link_target_table) && (
+                    <button
+                      type="button"
+                      className="underline mr-2 text-[var(--md-sys-color-primary)] cursor-pointer"
+                      aria-label={`Open ${label}`}
+                      onClick={() => onOpen(target?.id ?? field.link_target_table ?? "", id, field.link_target_app)}
+                    >
                       Open
                     </button>
                   )}
-                  <button type="button" className="underline text-red-700 dark:text-red-300" aria-label={`Unlink ${label}`} onClick={() => onChange(ids.filter((x) => x !== id))}>
+                  <button type="button" className="underline text-red-700 dark:text-red-300 cursor-pointer" aria-label={`Unlink ${label}`} onClick={() => onChange(ids.filter((x) => x !== id))}>
                     Unlink
                   </button>
                 </td>
