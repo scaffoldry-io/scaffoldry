@@ -20,7 +20,8 @@ export function Toast({
   autoDismissMs = 4000,
 }: ToastProps) {
   const explained = error !== undefined ? explainError(error) : undefined;
-  const message = givenMessage ?? [explained?.message, explained?.next].filter(Boolean).join(" ");
+  const message =
+    givenMessage ?? [explained?.message, explained?.next].filter(Boolean).join(" ");
   useEffect(() => {
     if (tone === "success" && autoDismissMs) {
       const timer = setTimeout(onClose, autoDismissMs);
@@ -35,21 +36,21 @@ export function Toast({
     <div
       role={role}
       aria-live={ariaLive}
-      className={`fixed bottom-4 right-4 z-50 flex items-center gap-3 px-4 py-3 rounded-lg shadow-lg border text-sm max-w-md ${
+      className={`fixed bottom-5 right-5 z-50 flex items-center gap-3 px-4 py-3.5 rounded-2xl shadow-[var(--md-sys-elevation-3)] border text-sm max-w-md ${
         tone === "error"
-          ? "bg-red-50 text-red-900 border-red-300 dark:bg-red-950 dark:text-red-200 dark:border-red-800"
-          : "bg-emerald-50 text-emerald-900 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-200 dark:border-emerald-800"
+          ? "bg-[var(--md-sys-color-bad-container)] text-[var(--md-sys-color-on-bad-container)] border-[var(--md-sys-color-bad)]/30"
+          : "bg-[var(--md-sys-color-ok-container)] text-[var(--md-sys-color-on-ok-container)] border-[var(--md-sys-color-ok)]/30"
       }`}
     >
-      <span className="font-bold select-none" aria-hidden="true">
+      <span className="font-bold select-none shrink-0" aria-hidden="true">
         {tone === "error" ? "✕" : "✓"}
       </span>
-      <span className="flex-1">{message}</span>
+      <span className="flex-1 leading-snug">{message}</span>
       <button
         type="button"
         onClick={onClose}
         aria-label="Dismiss notification"
-        className="text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 font-bold ml-2 select-none"
+        className="w-7 h-7 inline-flex items-center justify-center rounded-full hover:bg-[var(--md-sys-state-hover)] font-bold ml-1 select-none transition-colors"
       >
         ×
       </button>

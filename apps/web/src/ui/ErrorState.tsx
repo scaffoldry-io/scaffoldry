@@ -15,9 +15,14 @@ export interface ErrorStateProps {
 
 /** What came of a request, in a sentence. */
 function outcome(r: AccessRequest): string {
-  if (r.status === "Approved") return r.route === "self" ? "Done. This session can now do it." : `You have access for ${r.days} days.`;
-  if (r.status === "Waiting for person") return "Confirm the request in your requests before it goes on.";
-  const who = r.waiting_on && r.waiting_on.length > 0 ? r.waiting_on.join(", ") : "an approver";
+  if (r.status === "Approved")
+    return r.route === "self"
+      ? "Done. This session can now do it."
+      : `You have access for ${r.days} days.`;
+  if (r.status === "Waiting for person")
+    return "Confirm the request in your requests before it goes on.";
+  const who =
+    r.waiting_on && r.waiting_on.length > 0 ? r.waiting_on.join(", ") : "an approver";
   return `Your request waits for ${who}.`;
 }
 
@@ -33,7 +38,11 @@ function AskForAccess({ request }: { request: AccessRequestBody }) {
   if (!open) {
     return (
       <div className="mt-3">
-        <button type="button" onClick={() => setOpen(true)} className="px-3 py-1.5 text-xs font-medium bg-red-600 hover:bg-red-700 text-white rounded transition shadow-sm">
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="px-4 py-1.5 text-xs font-medium rounded-full bg-[var(--md-sys-color-bad)] text-[var(--md-sys-color-on-bad)] hover:brightness-110 transition shadow-[var(--md-sys-elevation-1)]"
+        >
           Request access
         </button>
       </div>
@@ -51,16 +60,27 @@ function AskForAccess({ request }: { request: AccessRequestBody }) {
     }
   };
   return (
-    <div className="mt-3 space-y-2 text-sm">
+    <div className="mt-3 space-y-2.5 text-sm">
       <label className="block">
         <span className="text-xs font-medium">Why do you need it?</span>
-        <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={500} className="mt-1 w-full rounded border border-red-300 bg-white dark:bg-gray-900 p-2 text-sm" />
+        <textarea
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          rows={2}
+          maxLength={500}
+          className="mt-1.5 w-full rounded-xl border border-[var(--md-sys-color-bad)]/40 bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] p-2.5 text-sm focus:outline-none focus:border-[var(--md-sys-color-bad)]"
+        />
       </label>
       <p className="text-xs">
         {request.role} access for {request.days} days.
       </p>
       {failure && <p className="text-xs font-medium">{failure}</p>}
-      <button type="button" disabled={busy} onClick={() => void send()} className="px-3 py-1.5 text-xs font-medium bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white rounded transition shadow-sm">
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => void send()}
+        className="px-4 py-1.5 text-xs font-medium rounded-full bg-[var(--md-sys-color-bad)] text-[var(--md-sys-color-on-bad)] hover:brightness-110 disabled:opacity-60 transition shadow-[var(--md-sys-elevation-1)]"
+      >
         Send request
       </button>
     </div>
@@ -80,33 +100,43 @@ export function ErrorState({
   const explained = error !== undefined ? explainError(error) : undefined;
   const message = givenMessage ?? explained?.message ?? "Something went wrong.";
   const next = givenNext ?? explained?.next;
-  const failure = error as { code?: string; status?: number; policy?: { rule?: string }; request?: AccessRequestBody } | undefined;
+  const failure = error as
+    | { code?: string; status?: number; policy?: { rule?: string }; request?: AccessRequestBody }
+    | undefined;
   // A denial whose policy is bound to a library rule links to the rule. The server gives an API address.
   const ruleAddress = failure?.policy?.rule;
-  const policyRule = ruleAddress?.startsWith("/library/rules/") ? ruleAddress.replace("/library/rules/", "/policies/") : undefined;
+  const policyRule = ruleAddress?.startsWith("/library/rules/")
+    ? ruleAddress.replace("/library/rules/", "/policies/")
+    : undefined;
   const code = givenCode ?? failure?.code;
   const status = givenStatus ?? failure?.status;
 
   return (
     <div
       role="alert"
-      className="p-4 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-red-900 dark:text-red-200"
+      className="p-5 rounded-2xl bg-[var(--md-sys-color-bad-container)] border border-[var(--md-sys-color-bad)]/25 text-[var(--md-sys-color-on-bad-container)]"
     >
-      <div className="flex items-start gap-3">
-        <span className="text-red-600 dark:text-red-400 text-lg leading-none select-none" aria-hidden="true">
+      <div className="flex items-start gap-3.5">
+        <span
+          className="text-[var(--md-sys-color-bad)] text-lg leading-none select-none mt-0.5 shrink-0"
+          aria-hidden="true"
+        >
           ⚠
         </span>
-        <div className="flex-1">
+        <div className="flex-1 min-w-0">
           <p className="font-semibold text-sm">{message}</p>
           {policyRule && (
             <p className="mt-1 text-sm">
-              <a href={policyRule} className="underline text-red-800 dark:text-red-200">
+              <a
+                href={policyRule}
+                className="underline text-[var(--md-sys-color-on-bad-container)] hover:opacity-80"
+              >
                 Read the rule behind this
               </a>
             </p>
           )}
           {next && (
-            <p className="mt-1 text-sm text-red-700 dark:text-red-300">
+            <p className="mt-1 text-sm opacity-90">
               {next}
             </p>
           )}
@@ -117,12 +147,12 @@ export function ErrorState({
               <button
                 type="button"
                 onClick={() => setShowDetails(!showDetails)}
-                className="text-xs font-medium text-red-700 dark:text-red-300 underline hover:text-red-800"
+                className="text-xs font-medium underline hover:opacity-80 transition-opacity"
               >
                 {showDetails ? "Hide details" : "Details"}
               </button>
               {showDetails && (
-                <div className="mt-2 text-xs font-mono bg-red-100/50 dark:bg-red-900/40 p-2 rounded border border-red-200 dark:border-red-800 space-y-1">
+                <div className="mt-2 text-xs font-mono bg-[var(--md-sys-color-surface-container-lowest)]/60 p-3 rounded-xl border border-[var(--md-sys-color-bad)]/25 space-y-1">
                   {status !== undefined && <div>Status: {status}</div>}
                   {code && <div>Code: {code}</div>}
                   {details && <div>{details}</div>}
@@ -132,11 +162,11 @@ export function ErrorState({
           )}
 
           {onRetry && (
-            <div className="mt-3">
+            <div className="mt-3.5">
               <button
                 type="button"
                 onClick={onRetry}
-                className="px-3 py-1.5 text-xs font-medium bg-red-600 hover:bg-red-700 text-white rounded transition shadow-sm"
+                className="px-4 py-1.5 text-xs font-medium rounded-full bg-[var(--md-sys-color-bad)] text-[var(--md-sys-color-on-bad)] hover:brightness-110 transition shadow-[var(--md-sys-elevation-1)]"
               >
                 Retry
               </button>

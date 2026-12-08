@@ -136,15 +136,15 @@ export function DataTable<TData>({
     <div className="space-y-4">
       {/* Toolbar: Search, Filters, Export */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-        <div className="flex flex-1 items-center gap-3">
-          <div className="relative flex-1 max-w-sm">
+        <div className="flex flex-1 flex-wrap items-center gap-3">
+          <div className="relative flex-1 min-w-[200px] max-w-sm">
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search..."
               aria-label="Search records"
-              className="w-full text-sm rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full text-sm rounded-full border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)] px-4 py-2 transition-colors focus:outline-none focus:border-[var(--md-sys-color-primary)] focus:bg-[var(--md-sys-color-surface-container-lowest)]"
             />
           </div>
           {filters}
@@ -155,7 +155,7 @@ export function DataTable<TData>({
               type="button"
               onClick={handleExportCsv}
               disabled={rows.length === 0}
-              className="px-3 py-1.5 text-xs font-medium rounded border border-gray-300 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 disabled:opacity-50 transition"
+              className="px-4 py-2 text-xs font-medium rounded-full border border-[var(--md-sys-color-outline)] text-[var(--md-sys-color-primary)] hover:bg-[var(--md-sys-state-hover)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             >
               Export CSV
             </button>
@@ -167,17 +167,17 @@ export function DataTable<TData>({
       {error ? (
         <ErrorState error={error} onRetry={fetchInitial} />
       ) : loading ? (
-        <div className="p-4 space-y-3 border border-gray-200 dark:border-gray-800 rounded-lg">
-          <Skeleton rows={6} className="h-8 w-full" />
+        <div className="p-5 space-y-3 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-lowest)]">
+          <Skeleton rows={6} className="h-9 w-full" />
         </div>
       ) : rows.length === 0 ? (
         emptyState || (
           <EmptyState title="No records" description="No matching records were found." />
         )
       ) : (
-        <div className="overflow-x-auto border border-gray-200 dark:border-gray-800 rounded-lg">
-          <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-800 text-left text-sm">
-            <thead className="bg-gray-50 dark:bg-gray-900/80 text-gray-700 dark:text-gray-300 font-medium">
+        <div className="overflow-x-auto rounded-2xl border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface-container-lowest)] shadow-[var(--md-sys-elevation-1)]">
+          <table className="min-w-full divide-y divide-[var(--md-sys-color-outline-variant)]/60 text-left text-sm">
+            <thead className="bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] font-medium">
               {table.getHeaderGroups().map((headerGroup) => (
                 <tr key={headerGroup.id}>
                   {headerGroup.headers.map((header) => {
@@ -187,7 +187,7 @@ export function DataTable<TData>({
                       <th
                         key={header.id}
                         scope="col"
-                        className="px-4 py-3 select-none"
+                        className="px-5 py-3.5 text-xs font-semibold tracking-wide uppercase select-none"
                       >
                         <div className="flex items-center gap-1.5">
                           <span>
@@ -203,7 +203,7 @@ export function DataTable<TData>({
                               type="button"
                               onClick={() => handleSort(sk)}
                               aria-label={`Sort by ${sk}`}
-                              className="text-xs text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 ml-1"
+                              className="text-xs px-1.5 py-0.5 rounded-full text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-state-hover)] hover:text-[var(--md-sys-color-on-surface)] transition-colors"
                             >
                               {sortKey === sk ? (sortDesc ? "▼" : "▲") : "↕"}
                             </button>
@@ -215,7 +215,7 @@ export function DataTable<TData>({
                 </tr>
               ))}
             </thead>
-            <tbody className="divide-y divide-gray-200 dark:divide-gray-800 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100">
+            <tbody className="divide-y divide-[var(--md-sys-color-outline-variant)]/50 bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)]">
               {table.getRowModel().rows.map((row) => (
                 <tr
                   key={row.id}
@@ -227,12 +227,12 @@ export function DataTable<TData>({
                       onRowOpen?.(row.original);
                     }
                   }}
-                  className={`hover:bg-gray-50 dark:hover:bg-gray-800/60 focus:bg-blue-50/50 dark:focus:bg-blue-950/30 focus:outline-none transition-colors ${
+                  className={`hover:bg-[var(--md-sys-color-surface-container-low)]/80 focus:bg-[var(--md-sys-color-primary-container)]/35 focus:outline-none transition-colors ${
                     onRowOpen ? "cursor-pointer" : ""
                   }`}
                 >
                   {row.getVisibleCells().map((cell) => (
-                    <td key={cell.id} className="px-4 py-3 whitespace-nowrap">
+                    <td key={cell.id} className="px-5 py-3.5 whitespace-nowrap">
                       {flexRender(cell.column.columnDef.cell, cell.getContext())}
                     </td>
                   ))}
@@ -250,7 +250,7 @@ export function DataTable<TData>({
             type="button"
             onClick={handleLoadMore}
             disabled={loadingMore}
-            className="px-4 py-2 text-sm font-medium rounded-md border border-gray-300 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 disabled:opacity-50 transition"
+            className="m3-btn-tonal text-sm"
           >
             {loadingMore ? "Loading..." : "Load more"}
           </button>
