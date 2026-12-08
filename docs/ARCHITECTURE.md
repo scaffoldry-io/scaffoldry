@@ -384,26 +384,36 @@ Future AI assistants working on Scaffoldry must strictly follow these instructio
 
 ---
 
-## 8. Planned Direction (Not Built)
+## 8. Data Layer, MCP Guidance, and Planned Direction
 
-This section describes a direction that is designed and not approved or built. The rest of this document describes code that exists. The notes linked here are the source. The section is in place so the document does not drift from the plan.
+This section separates the Wave 1f capabilities already built on `main` from the work still in progress and the features that remain planned.
 
-### 8.1 The Data Layer
+### 8.1 Built (Data Layer, Catalog, MCP Guidance, and MCP Toolsets)
 
-Data becomes a layer of its own, behind one door. Apps, pages, automations, and AI agents are clients. A dataset is a governed table with an owning function and unit. Every read and write of a row goes through the data layer, which checks the labels on the data, the grants of the person, and the grants of the client.
+- **The data layer (`crates/scaffoldry-data`)**: A crate boundary inside the modular monolith owns SQL against the guarded tables (`dataset_records`, `record_index`, `record_keys`, `data_labels`, `label_changes`, `row_shares`, `row_share_rows`, and `record_audience`). It adds no second service or machine. `governance/scripts/audit-architecture.py` fails any new `.rs` file outside `crates/scaffoldry-data` that queries those tables. Dataset keys (`record_keys`) and governed unit columns are enforced on writes, imports, and syncs. See `docs/plans/data-layer.md`.
+- **Which engine answers which question**:
+  - **Cedar** answers questions about workspaces, apps, and actions. It decides whether a person can open an app, approve a change, or export from a workspace.
+  - **The row scope** (`crates/scaffoldry-server/src/service/scope.rs`, compiled to SQL) answers questions about rows and fields. It decides which rows and columns a person can read or write, combining row rules, category requirements, audience fields, and live row shares. An equivalence test checks it against Cedar's answers.
+  - **The ledger** (`governance_ledger`) records every decision. Neither engine writes to it directly.
+- **The catalog (`service/catalog.rs`)**: People search and list datasets using metadata and synthetic samples without seeing stored record values. A discoverability policy filters every list, count, facet, and lookup before reading metadata. A person can request access straight from a catalog entry.
+- **Row labels and label changes (`service/row_labels.rs`, `service/label_changes.rs`)**: Rows and datasets carry effective labels built from dataset floors, row tags, and field categories. Category requirements and dated person conditions gate lists, counts, and single reads. Label changes are proposed, evaluated on request, and decided by a steward, a Platform Admin, or a compliance officer. Removing protection requires two people. A steward can schedule a change for a future date with a communications plan, recorded notices, and timed grant exceptions.
+- **Row shares, audience fields, and automation system users (`service/row_shares.rs`, `service/audience.rs`, `service/system_users.rs`)**: A person can request a timed share of named rows and fields with a justification, deterministic pre-check assessment, and steward approval. Tables can declare audience fields that grant read or write access on named fields to people, positions, units, or groups, with optional receiving-unit acceptance. Automation flows can bind to system user rows with explicit, approved grants, an owner, and review dates.
+- **MCP guidance and toolsets (`routes/mcp.rs`, `docs/plans/mcp-guidance.md`, `docs/plans/mcp-toolsets.md`)**:
+  - `initialize` returns caller-specific `instructions` (`service/guidance.rs`) naming who the agent acts for, stating that stored text is untrusted, and listing any toolsets not granted to the session.
+  - Tools are partitioned into OAuth-scoped toolsets (`core` plus up to three granted `mcp:<toolset>` scopes per token). Each toolset has its own byte budget. A `tools/call` outside granted toolsets returns a JSON-RPC tool error with HTTP `200` and a `WWW-Authenticate: Bearer error="insufficient_scope", scope="mcp:<toolset>"` header.
+  - Error responses carry structured next-step hints (`service/hints.rs`). `explain_access` explains a caller's own access on a workspace, app, or table in plain language. `service/guided_prompts.rs` builds prompts from live policy data. `service/untrusted.rs` wraps user-typed text in `untrusted_text`. Any tool that changes access creates a proposal or draft for a person to confirm.
 
-The data layer is a crate boundary inside the modular monolith. It is not a second service and it adds no machine to the appliance. It sits across the access, store, and ledger layers. An audit fails any code outside it that reads the record or label tables. See `docs/plans/data-layer.md`.
+### 8.2 In Progress
 
-### 8.2 Which Engine Answers Which Question
+- **Draining the data-door allow-list**: `governance/scripts/audit-architecture.py` currently lists 21 existing server and engine files in `DATA_DOOR_ALLOWED` whose SQL still touches the guarded tables. Moving each file's queries into `crates/scaffoldry-data` removes its entry, and the audit rejects stale entries so the list only shrinks.
+- **Desk screens for Wave 1f**: Backend routes, migrations, and enforcement exist for row tags, label floors, label-change evaluations, scheduled notices, row shares, audience acceptance, person conditions, and automation system users. Dedicated web desk screens for these workflows are still being built.
 
-- **Cedar** answers questions about workspaces, apps, and actions: may this person open this app, approve this change, or export from this workspace.
-- **The row scope** (`service/scope.rs`, in Rust, compiled to SQL) answers questions about rows and fields: which rows may this person read, and which columns. Audience fields and label requirements extend it. It is checked against Cedar's answers by an equivalence test.
-- **The ledger** records every decision. Neither engine writes to it directly.
+### 8.3 Planned (Not Built)
 
-### 8.3 The Catalog
+The items below are designed or noted as open decisions and are not built on `main`:
 
-People find what data exists without seeing a real value. A catalog entry holds metadata and synthetic samples. Discoverability is a policy. A person can ask the steward for access from the entry, and the outcome is a dated grant.
-
-### 8.4 MCP Guidance
-
-The MCP server teaches the agent. At `initialize` it gives instructions built for the caller. Tool descriptions, result guidance, and error hints say what to do next. Resources and prompts, generated from policy data, carry the rules and the tasks. Text stored in the system is marked untrusted, and a change to access is proposed to a person, never applied by the agent. See `docs/plans/mcp-guidance.md`.
+- **App dataset grants**: Requiring an app to hold an explicit approved grant to read or write a dataset, separate from workspace membership.
+- **Narrowed app review**: Scoping app proposals so changes that do not affect governed datasets skip policy review.
+- **Steward hierarchy**: Deputizing and delegating stewards across institutional functions and sub-units beyond the current `steward_position` tree walk.
+- **Browser OIDC redirect**: Signing in to the web desk through a browser redirect to the institution's identity provider instead of pasting a token.
+- **Full-institution portable export**: Exporting an entire institution's apps, records, ledger, and optional BPMN XML in documented formats beyond the current per-app capped exports.

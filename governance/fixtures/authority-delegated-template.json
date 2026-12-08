@@ -1,0 +1,173 @@
+{
+  "name": "delegated-university-authority",
+  "description": "Delegated authority matrix template routing Moderate changes to department chairs and High changes to college-level privacy delegates with institution-root fallback. Relieves the 74-item/week central privacy-officer bottleneck measured in docs/measurements/authority-simulation.md.",
+  "schema": "governance/schema/authority.schema.json",
+  "placeholders": {
+    "institution_root_id": "00000000-0000-4000-8000-000000000001",
+    "college_unit_id": "00000000-0000-4000-8000-000000000002"
+  },
+  "positions": [
+    {
+      "key": "chair",
+      "name": "Department Chair",
+      "org_types": ["Department"],
+      "purpose": "Approves Moderate proposals in the department and its sub-units."
+    },
+    {
+      "key": "privacy_delegate",
+      "name": "College Privacy Delegate",
+      "org_types": ["College", "Institution"],
+      "purpose": "Approves High proposals within each college. Appoint a fallback holder at the Institution root so a college vacancy walks up instead of leaving proposals unassigned."
+    },
+    {
+      "key": "privacy_officer",
+      "name": "Institution Privacy Officer",
+      "org_types": ["Institution"],
+      "purpose": "Approves High proposals in central units outside any college and backs up college privacy delegates."
+    }
+  ],
+  "signals": [
+    {
+      "organization_id": "00000000-0000-4000-8000-000000000001",
+      "check_name": "sensitivity",
+      "tier": "High"
+    },
+    {
+      "organization_id": "00000000-0000-4000-8000-000000000001",
+      "check_name": "page_sensitivity",
+      "tier": "High"
+    },
+    {
+      "organization_id": "00000000-0000-4000-8000-000000000001",
+      "check_name": "data_loss",
+      "tier": "High"
+    }
+  ],
+  "rows": [
+    {
+      "organization_id": "00000000-0000-4000-8000-000000000001",
+      "tier": "Moderate",
+      "path": "approver",
+      "approver": {
+        "Position": {
+          "key": "chair",
+          "from": "Workspace",
+          "walk_up": true
+        }
+      },
+      "control_id": "CM-03"
+    },
+    {
+      "organization_id": "00000000-0000-4000-8000-000000000001",
+      "tier": "High",
+      "path": "approver",
+      "approver": {
+        "Position": {
+          "key": "privacy_officer",
+          "from": "Workspace",
+          "walk_up": true
+        }
+      },
+      "control_id": "CM-03"
+    },
+    {
+      "organization_id": "00000000-0000-4000-8000-000000000002",
+      "tier": "High",
+      "path": "approver",
+      "approver": {
+        "Position": {
+          "key": "privacy_delegate",
+          "from": "Workspace",
+          "walk_up": true
+        }
+      },
+      "control_id": "CM-03"
+    }
+  ],
+  "changes": [
+    {
+      "organization_id": "00000000-0000-4000-8000-000000000001",
+      "reason": "Raise sensitivity check to High at the institution root.",
+      "change": {
+        "kind": "signal",
+        "check_name": "sensitivity",
+        "tier": "High"
+      }
+    },
+    {
+      "organization_id": "00000000-0000-4000-8000-000000000001",
+      "reason": "Raise page_sensitivity check to High at the institution root.",
+      "change": {
+        "kind": "signal",
+        "check_name": "page_sensitivity",
+        "tier": "High"
+      }
+    },
+    {
+      "organization_id": "00000000-0000-4000-8000-000000000001",
+      "reason": "Raise data_loss check to High at the institution root.",
+      "change": {
+        "kind": "signal",
+        "check_name": "data_loss",
+        "tier": "High"
+      }
+    },
+    {
+      "organization_id": "00000000-0000-4000-8000-000000000001",
+      "reason": "Route Moderate proposals to the workspace department chair.",
+      "change": {
+        "kind": "row",
+        "row": {
+          "tier": "Moderate",
+          "path": "approver",
+          "approver": {
+            "Position": {
+              "key": "chair",
+              "from": "Workspace",
+              "walk_up": true
+            }
+          },
+          "control_id": "CM-03"
+        }
+      }
+    },
+    {
+      "organization_id": "00000000-0000-4000-8000-000000000001",
+      "reason": "Route High proposals in central units to the institution privacy officer.",
+      "change": {
+        "kind": "row",
+        "row": {
+          "tier": "High",
+          "path": "approver",
+          "approver": {
+            "Position": {
+              "key": "privacy_officer",
+              "from": "Workspace",
+              "walk_up": true
+            }
+          },
+          "control_id": "CM-03"
+        }
+      }
+    },
+    {
+      "organization_id": "00000000-0000-4000-8000-000000000002",
+      "reason": "Delegate High proposals inside each college to that college's privacy delegate to remove the central bottleneck.",
+      "change": {
+        "kind": "row",
+        "row": {
+          "tier": "High",
+          "path": "approver",
+          "approver": {
+            "Position": {
+              "key": "privacy_delegate",
+              "from": "Workspace",
+              "walk_up": true
+            }
+          },
+          "control_id": "CM-03"
+        }
+      }
+    }
+  ]
+}

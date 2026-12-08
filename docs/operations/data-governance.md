@@ -119,3 +119,17 @@ The labels, the records' flags, the cache counter and the ledger entry commit in
 - rules whose predicates, step conditions or effects name it.
 
 A rule names a field without a table. It counts for every table of its app that has a field of that name.
+
+## Delegated decision authority template
+
+Routing every `High` proposal to one central privacy officer creates a review bottleneck. In the 5,000-person simulation ([authority-simulation.md](../measurements/authority-simulation.md)), a single central privacy officer peaked at 74 items per week.
+
+Use `governance/fixtures/authority-delegated-template.json` as a starting template to spread approval load across departments and colleges. The template raises `sensitivity`, `page_sensitivity`, and `data_loss` to `High` at the institution root. It routes `Moderate` changes to each department's `chair`, delegates `High` changes inside each college to that college's `privacy_delegate`, and keeps `privacy_officer` at the institution root for central units outside a college.
+
+### Apply the template
+
+1. **Create the three positions and assign holders.** A Platform Admin creates `chair`, `privacy_delegate`, and `privacy_officer` through `POST /api/v1/admin/positions`, then assigns holders with `POST /api/v1/orgs/{id}/positions/{key}/holders`. Appoint a fallback holder for `privacy_delegate` at the institution root so a vacant college seat walks up instead of leaving proposals unassigned.
+2. **Substitute real organization unit UUIDs.** Copy `governance/fixtures/authority-delegated-template.json` and replace `00000000-0000-4000-8000-000000000001` with your institution root UUID. Repeat the college `High` change once for each college UUID in your organization tree.
+3. **Preview impact before proposing.** Send each `{ "organization_id", "change" }` entry to `POST /api/v1/admin/authority/impact` to inspect the 90-day load and check for unassigned proposals.
+4. **Propose and confirm with a second person.** Submit each entry from `changes` to `POST /api/v1/admin/authority/changes`. A second Platform Admin, compliance officer, or Org Unit Admin confirms each pending change through `POST /api/v1/admin/authority/changes/{id}/decide` with `"decision": "confirm"` and a `note`.
+5. **Monitor live weekly load.** Read `GET /api/v1/admin/authority/load` after rollout. Add date-based delegations or additional position holders if any reviewer approaches weekly capacity.

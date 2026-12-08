@@ -53,6 +53,79 @@ gcloud run services add-iam-policy-binding scaffoldry-playtest --region="$REGION
 Run **GCP Playtest** with `hibernate`. The service is deleted and nothing keeps running. The image stays in Artifact
 Registry.
 
+## Troubleshooting: standalone GCP projects without an Organization
+
+If your GCP project is not inside a Google Cloud Organization, enabling IAP on `scaffoldry-playtest` fails with `Empty Google Account OAuth client ID(s)/secret(s)`. Google Cloud only provisions an automatic internal OAuth client for projects inside an Organization.
+
+Choose one of the two verified remedies below.
+
+### Remedy 1: Private solo playtest without IAP
+
+Use this option for a fast single-person playtest. Keep the Cloud Run service private and never grant `roles/run.invoker` to `allUsers`.
+
+1. Disable IAP on the service with `--no-iap` (or remove `run.googleapis.com/iap-enabled: "true"` from `deploy/cloudrun-playtest.yaml` before deploying):
+
+```sh
+gcloud run services update scaffoldry-playtest \
+  --region="$REGION" \
+  --no-iap
+```
+
+2. Grant your Google account direct invoke access to the private service:
+
+```sh
+gcloud run services add-iam-policy-binding scaffoldry-playtest \
+  --region="$REGION" \
+  --member="user:you@example.edu" \
+  --role=roles/run.invoker
+```
+
+3. Start an authenticated local proxy and open `http://localhost:8080` in your browser:
+
+```sh
+gcloud run services proxy scaffoldry-playtest \
+  --region="$REGION" \
+  --port=8080
+```
+
+### Remedy 2: Bind a custom OAuth client to IAP
+
+Use this option when multiple playtesters need direct HTTPS access through IAP on a standalone project.
+
+1. Configure the OAuth consent screen in Google Cloud Console for the project. Choose **External**, keep publishing status in **Testing**, and add every playtester's Google account as a test user.
+2. Create an OAuth 2.0 client of type **Web application** in **APIs & Services > Credentials**.
+3. Copy the generated `<CLIENT_ID>` and add this exact Authorized redirect URI to the client:
+
+```text
+https://iap.googleapis.com/v1/oauth/clientIds/<CLIENT_ID>:handleRedirect
+```
+
+4. Write a temporary settings file outside this repository (for example `/tmp/iap-settings.yaml`) with restricted permissions:
+
+```sh
+umask 077
+cat <<'EOF' > /tmp/iap-settings.yaml
+accessSettings:
+  oauthSettings:
+    clientId: "<CLIENT_ID>"
+    clientSecret: "<CLIENT_SECRET>"
+EOF
+```
+
+5. Apply the settings to the Cloud Run service and delete the temporary file right away:
+
+```sh
+gcloud iap settings set /tmp/iap-settings.yaml \
+  --project="$PROJECT" \
+  --resource-type=cloud-run \
+  --region="$REGION" \
+  --service=scaffoldry-playtest
+
+rm -f /tmp/iap-settings.yaml
+```
+
+Never commit OAuth client secrets or `/tmp/iap-settings.yaml` to Git. Grant each playtester `roles/iap.httpsResourceAccessor` as shown in the setup section above.
+
 ## Known limits
 
 - **One instance.** A second instance would have its own, different database, so scaling is turned off.
