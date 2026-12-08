@@ -12,6 +12,7 @@ export interface McpConnectFlyoutProps {
 
 type OptionalToolsetId = "data" | "build" | "access" | "governance" | "admin";
 type ClientTabId = "claude" | "codex" | "json";
+type TokenOpId = "read" | "create" | "update" | "delete";
 
 interface ToolsetOption {
   id: "core" | OptionalToolsetId;
@@ -36,7 +37,8 @@ interface PendingProposalItem {
 
 /**
  * The six real MCP toolsets (`crates/scaffoldry-core/src/token_scope.rs` and `docs/plans/mcp-toolsets.md`).
- * `core` is always on and never sent in `scope.toolsets`. An agent token holds at most 3 chosen toolsets.
+ * `core` is always on and never sent in `scope.toolsets` or OAuth `mcp:*` scopes.
+ * An agent token holds at most 3 chosen toolsets.
  */
 const TOOLSET_OPTIONS: ToolsetOption[] = [
   {
@@ -81,18 +83,36 @@ const TOOLSET_OPTIONS: ToolsetOption[] = [
 
 const MAX_CHOSEN_TOOLSETS = 3;
 
+const TOKEN_OP_OPTIONS: { id: TokenOpId; label: string }[] = [
+  { id: "read", label: "Read" },
+  { id: "create", label: "Create" },
+  { id: "update", label: "Update" },
+  { id: "delete", label: "Delete" },
+];
+
 const CLIENT_TABS: { id: ClientTabId; label: string }[] = [
   { id: "claude", label: "Claude Code" },
   { id: "codex", label: "Codex" },
   { id: "json", label: "MCP JSON" },
 ];
 
-function buildClientSnippet(tab: ClientTabId, mcpUrl: string): string {
+function buildClientSnippet(
+  tab: ClientTabId,
+  mcpUrl: string,
+  toolsets: OptionalToolsetId[]
+): string {
+  const oauthScopes = toolsets.map((t) => `mcp:${t}`);
+  const scopeString = oauthScopes.join(" ");
+
   if (tab === "claude") {
-    return `claude mcp add --transport http scaffoldry ${mcpUrl} \\\n  --header "Authorization: Bearer <YOUR_AGENT_TOKEN>"`;
+    const scopeLine = scopeString
+      ? `# OAuth scopes (pre-ticked on consent): ${scopeString}`
+      : "# OAuth scopes: core only (no extra mcp:* toolsets)";
+    return `${scopeLine}\nclaude mcp add --transport http scaffoldry ${mcpUrl} \\\n  --header "Authorization: Bearer <YOUR_AGENT_TOKEN>"`;
   }
   if (tab === "codex") {
-    return `[mcp_servers.scaffoldry]\nurl = "${mcpUrl}"\nbearer_token_env_var = "SCAFFOLDRY_TOKEN"`;
+    const scopeArray = oauthScopes.map((s) => `"${s}"`).join(", ");
+    return `[mcp_servers.scaffoldry]\nurl = "${mcpUrl}"\nbearer_token_env_var = "SCAFFOLDRY_TOKEN"\nscopes = [${scopeArray}]`;
   }
   return JSON.stringify(
     {
@@ -101,6 +121,9 @@ function buildClientSnippet(tab: ClientTabId, mcpUrl: string): string {
           url: mcpUrl,
           headers: {
             Authorization: "Bearer <YOUR_AGENT_TOKEN>",
+          },
+          oauth: {
+            scope: scopeString,
           },
         },
       },
@@ -120,6 +143,10 @@ export const McpConnectFlyout: React.FC<McpConnectFlyoutProps> = ({
   const [selectedToolsets, setSelectedToolsets] = useState<OptionalToolsetId[]>(["data"]);
   const [label, setLabel] = useState("");
   const [days, setDays] = useState(30);
+  const [limitToAppTable, setLimitToAppTable] = useState(false);
+  const [appSlug, setAppSlug] = useState("");
+  const [tableId, setTableId] = useState("");
+  const [selectedOps, setSelectedOps] = useState<TokenOpId[]>(["read"]);
   const [minting, setMinting] = useState(false);
   const [mintError, setMintError] = useState<string | null>(null);
   const [mintedSecret, setMintedSecret] = useState<string | null>(null);
@@ -252,11 +279,26 @@ export const McpConnectFlyout: React.FC<McpConnectFlyoutProps> = ({
     });
   };
 
+  const toggleOp = (op: TokenOpId) => {
+    setSelectedOps((prev) =>
+      prev.includes(op) ? prev.filter((item) => item !== op) : [...prev, op]
+    );
+  };
+
   const handleMintToken = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedLabel = label.trim();
     if (!trimmedLabel) {
       setMintError("Enter a label for this agent token.");
+      return;
+    }
+
+    const trimmedApp = appSlug.trim();
+    const trimmedTable = tableId.trim();
+    const orderedOps = TOKEN_OP_OPTIONS.map((o) => o.id).filter((op) => selectedOps.includes(op));
+
+    if (limitToAppTable && (!trimmedApp || !trimmedTable || orderedOps.length === 0)) {
+      setMintError("Enter an app slug, a table ID, and choose at least one operation to limit this token.");
       return;
     }
 
@@ -274,14 +316,30 @@ export const McpConnectFlyout: React.FC<McpConnectFlyoutProps> = ({
       }
 
       const safeDays = Math.min(90, Math.max(1, Number(days) || 30));
-      const payload = {
+      const payload: {
+        label: string;
+        days: number;
+        kind: "agent";
+        scope?: {
+          apps: string[];
+          tables: Record<string, TokenOpId[]>;
+          toolsets: OptionalToolsetId[];
+        };
+      } = {
         label: trimmedLabel,
         days: safeDays,
         kind: "agent",
-        scope: {
-          toolsets: selectedToolsets,
-        },
       };
+
+      if (limitToAppTable) {
+        payload.scope = {
+          apps: [trimmedApp],
+          tables: {
+            [trimmedTable]: orderedOps,
+          },
+          toolsets: selectedToolsets,
+        };
+      }
 
       const res = await fetch(`${getBaseUrl()}/auth/tokens`, {
         method: "POST",
@@ -319,7 +377,8 @@ export const McpConnectFlyout: React.FC<McpConnectFlyoutProps> = ({
     }
   };
 
-  const snippet = buildClientSnippet(activeClientTab, mcpUrl);
+  const oauthScopeList = selectedToolsets.map((t) => `mcp:${t}`).join(" ");
+  const snippet = buildClientSnippet(activeClientTab, mcpUrl, selectedToolsets);
 
   return (
     <Drawer
@@ -381,12 +440,12 @@ export const McpConnectFlyout: React.FC<McpConnectFlyoutProps> = ({
           )}
         </section>
 
-        {/* Interactive Toolset Scope Minting */}
+        {/* Interactive Toolset Scope Picker */}
         <section aria-label="Toolset scope and agent token" className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-[var(--md-sys-color-on-surface)] tracking-tight">
-                Mint Scoped Agent Token
+                MCP Toolsets &amp; Agent Token
               </h3>
               <p className="text-xs text-[var(--md-sys-color-on-surface-variant)] mt-0.5">
                 Choose up to 3 toolsets. Core is always included.
@@ -491,61 +550,156 @@ export const McpConnectFlyout: React.FC<McpConnectFlyoutProps> = ({
           <form
             data-testid="mcp-mint-token-form"
             onSubmit={handleMintToken}
-            className="rounded-2xl p-3.5 bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/70 flex flex-wrap items-end gap-2.5"
+            className="rounded-2xl p-3.5 bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/70 space-y-3"
           >
-            <div className="flex-1 min-w-[160px] space-y-1">
-              <label
-                htmlFor="mcp-token-label"
-                className="block text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]"
-              >
-                Token label
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[var(--md-sys-color-on-surface)]">
+                {limitToAppTable
+                  ? "Limited token (one app & table + chosen toolsets)"
+                  : "Personal agent token (your current access)"}
+              </span>
+              <label className="inline-flex items-center gap-2 text-[11px] font-medium text-[var(--md-sys-color-primary)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="mcp-limit-token-toggle"
+                  checked={limitToAppTable}
+                  onChange={(e) => {
+                    setLimitToAppTable(e.target.checked);
+                    setMintError(null);
+                  }}
+                  className="h-3.5 w-3.5 rounded accent-[var(--md-sys-color-primary)]"
+                />
+                <span>Limit token to one app &amp; table</span>
               </label>
-              <input
-                id="mcp-token-label"
-                type="text"
-                required
-                value={label}
-                onChange={(e) => setLabel(e.target.value)}
-                placeholder="e.g. Claude Code, Codex CLI"
-                className="w-full px-3 py-1.5 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] text-xs text-[var(--md-sys-color-on-surface)] focus:outline-none focus:border-[var(--md-sys-color-primary)]"
-              />
             </div>
 
-            <div className="w-24 space-y-1">
-              <label
-                htmlFor="mcp-token-days"
-                className="block text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]"
+            {limitToAppTable && (
+              <div
+                data-testid="mcp-limit-scope-fields"
+                className="rounded-xl p-3 bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/70 space-y-2.5"
               >
-                Expires in days
-              </label>
-              <input
-                id="mcp-token-days"
-                type="number"
-                min={1}
-                max={90}
-                value={days}
-                onChange={(e) => setDays(Math.min(90, Math.max(1, parseInt(e.target.value, 10) || 1)))}
-                className="w-full px-3 py-1.5 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] text-xs text-[var(--md-sys-color-on-surface)] focus:outline-none focus:border-[var(--md-sys-color-primary)]"
-              />
-            </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="mcp-scope-app"
+                      className="block text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]"
+                    >
+                      App slug
+                    </label>
+                    <input
+                      id="mcp-scope-app"
+                      type="text"
+                      value={appSlug}
+                      onChange={(e) => setAppSlug(e.target.value)}
+                      placeholder="e.g. bio-lab-inventory"
+                      className="w-full px-3 py-1.5 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] text-xs font-mono text-[var(--md-sys-color-on-surface)] focus:outline-none focus:border-[var(--md-sys-color-primary)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="mcp-scope-table"
+                      className="block text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]"
+                    >
+                      Table ID
+                    </label>
+                    <input
+                      id="mcp-scope-table"
+                      type="text"
+                      value={tableId}
+                      onChange={(e) => setTableId(e.target.value)}
+                      placeholder="e.g. specimens"
+                      className="w-full px-3 py-1.5 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)] text-xs font-mono text-[var(--md-sys-color-on-surface)] focus:outline-none focus:border-[var(--md-sys-color-primary)]"
+                    />
+                  </div>
+                </div>
 
-            <button
-              type="submit"
-              data-testid="mcp-mint-token-btn"
-              disabled={minting || !label.trim()}
-              className="m3-btn-filled text-xs py-1.5 px-4 cursor-pointer"
-            >
-              {minting ? "Minting..." : "Mint token"}
-            </button>
+                <fieldset className="space-y-1">
+                  <legend className="text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">
+                    Allowed operations
+                  </legend>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {TOKEN_OP_OPTIONS.map((op) => (
+                      <label
+                        key={op.id}
+                        className="inline-flex items-center gap-1.5 text-xs text-[var(--md-sys-color-on-surface)] cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedOps.includes(op.id)}
+                          onChange={() => toggleOp(op.id)}
+                          className="h-3.5 w-3.5 rounded accent-[var(--md-sys-color-primary)]"
+                        />
+                        <span>{op.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-end gap-2.5">
+              <div className="flex-1 min-w-[160px] space-y-1">
+                <label
+                  htmlFor="mcp-token-label"
+                  className="block text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]"
+                >
+                  Token label
+                </label>
+                <input
+                  id="mcp-token-label"
+                  type="text"
+                  required
+                  value={label}
+                  onChange={(e) => setLabel(e.target.value)}
+                  placeholder="e.g. Claude Code, Codex CLI"
+                  className="w-full px-3 py-1.5 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] text-xs text-[var(--md-sys-color-on-surface)] focus:outline-none focus:border-[var(--md-sys-color-primary)]"
+                />
+              </div>
+
+              <div className="w-24 space-y-1">
+                <label
+                  htmlFor="mcp-token-days"
+                  className="block text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]"
+                >
+                  Expires in days
+                </label>
+                <input
+                  id="mcp-token-days"
+                  type="number"
+                  min={1}
+                  max={90}
+                  value={days}
+                  onChange={(e) => setDays(Math.min(90, Math.max(1, parseInt(e.target.value, 10) || 1)))}
+                  className="w-full px-3 py-1.5 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] text-xs text-[var(--md-sys-color-on-surface)] focus:outline-none focus:border-[var(--md-sys-color-primary)]"
+                />
+              </div>
+
+              <button
+                type="submit"
+                data-testid="mcp-mint-token-btn"
+                disabled={minting || !label.trim()}
+                className="m3-btn-filled text-xs py-1.5 px-4 cursor-pointer"
+              >
+                {minting ? "Minting..." : "Mint token"}
+              </button>
+            </div>
           </form>
         </section>
 
         {/* Client Quick-Setup Tabs */}
         <section aria-label="Client quick setup" className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-[var(--md-sys-color-on-surface)] tracking-tight">
-              Client Quick-Setup
-            </h3>
+            <div>
+              <h3 className="text-sm font-semibold text-[var(--md-sys-color-on-surface)] tracking-tight">
+                Client Quick-Setup
+              </h3>
+              <p className="text-[11px] text-[var(--md-sys-color-on-surface-variant)] mt-0.5">
+                OAuth scopes:{" "}
+                <code className="font-mono text-[var(--md-sys-color-on-surface)]">
+                  {oauthScopeList || "core only"}
+                </code>
+              </p>
+            </div>
             <div role="tablist" aria-label="MCP client setup tabs" className="flex items-center gap-1">
               {CLIENT_TABS.map((tab) => {
                 const active = activeClientTab === tab.id;

@@ -19,7 +19,7 @@ describe("McpConnectFlyout (MCP-Native Paradigm Hub)", () => {
     localStorage.clear();
   });
 
-  it("displays live /api/v1/mcp URL, enforces max-3 toolsets, mints scoped token once, never stores secret in localStorage, and clears secret on close", async () => {
+  it("displays live /api/v1/mcp URL, enforces max-3 toolsets, reflects mcp:<toolset> OAuth scopes in snippets, mints personal token cleanly without scope, never stores secret in localStorage, and clears secret on close", async () => {
     const mintedSecret = "scf_agent_live_once_998877";
     const postBodies: any[] = [];
 
@@ -47,7 +47,7 @@ describe("McpConnectFlyout (MCP-Native Paradigm Hub)", () => {
             kind: body.kind,
             created_at: "2026-12-08T00:00:00Z",
             expires_at: "2027-01-07T00:00:00Z",
-            scope: body.scope,
+            scope: body.scope ?? null,
           }),
         });
       }
@@ -110,15 +110,28 @@ describe("McpConnectFlyout (MCP-Native Paradigm Hub)", () => {
     expect(adminBox).toBeEnabled();
     fireEvent.click(governanceBox);
 
-    // Client quick-setup tabs switch cleanly and contain the live MCP URL
-    const snippetBox = screen.getByTestId("mcp-client-snippet");
-    expect(snippetBox).toHaveTextContent(expectedUrl);
-    fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
-    expect(screen.getByTestId("mcp-client-snippet")).toHaveTextContent(expectedUrl);
-    fireEvent.click(screen.getByRole("tab", { name: "MCP JSON" }));
-    expect(screen.getByTestId("mcp-client-snippet")).toHaveTextContent(expectedUrl);
+    // Client quick-setup tabs switch cleanly and reflect live MCP URL + mcp:<toolset> OAuth scopes (never mcp:core)
+    const claudeSnippet = screen.getByTestId("mcp-client-snippet");
+    expect(claudeSnippet).toHaveTextContent(expectedUrl);
+    expect(claudeSnippet).toHaveTextContent("mcp:data mcp:build mcp:governance");
+    expect(claudeSnippet.textContent).not.toContain("mcp:core");
 
-    // Mint scoped agent token
+    fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
+    const codexSnippet = screen.getByTestId("mcp-client-snippet");
+    expect(codexSnippet).toHaveTextContent(expectedUrl);
+    expect(codexSnippet).toHaveTextContent('"mcp:data"');
+    expect(codexSnippet).toHaveTextContent('"mcp:build"');
+    expect(codexSnippet).toHaveTextContent('"mcp:governance"');
+    expect(codexSnippet.textContent).not.toContain("mcp:core");
+
+    fireEvent.click(screen.getByRole("tab", { name: "MCP JSON" }));
+    const jsonSnippet = screen.getByTestId("mcp-client-snippet");
+    expect(jsonSnippet).toHaveTextContent(expectedUrl);
+    expect(jsonSnippet).toHaveTextContent('"scope": "mcp:data mcp:build mcp:governance"');
+    expect(jsonSnippet.textContent).not.toContain("mcp:core");
+
+    // Default mode: Personal agent token omits `scope` so live POST /api/v1/auth/tokens returns 201
+    expect(screen.getByTestId("mcp-limit-token-toggle")).not.toBeChecked();
     fireEvent.change(screen.getByLabelText(/Token label/i), { target: { value: "Claude Code Desk" } });
     fireEvent.change(screen.getByLabelText(/Expires in days/i), { target: { value: "14" } });
     fireEvent.submit(screen.getByTestId("mcp-mint-token-form"));
@@ -130,8 +143,8 @@ describe("McpConnectFlyout (MCP-Native Paradigm Hub)", () => {
       label: "Claude Code Desk",
       days: 14,
       kind: "agent",
-      scope: { toolsets: ["data", "build", "governance"] },
     });
+    expect("scope" in postBodies[0]).toBe(false);
 
     // Secret shown once in read-only copyable box
     const secretInput = (await screen.findByTestId("mcp-minted-secret-input")) as HTMLInputElement;
@@ -153,6 +166,77 @@ describe("McpConnectFlyout (MCP-Native Paradigm Hub)", () => {
     fireEvent.click(screen.getByTestId("reopen-flyout-btn"));
     expect(await screen.findByTestId("mcp-connect-flyout")).toBeInTheDocument();
     expect(screen.queryByTestId("mcp-minted-secret-input")).not.toBeInTheDocument();
+  });
+
+  it("supports optional app + table token limiting with valid TokenScope payload (apps, tables, ops, toolsets)", async () => {
+    const postBodies: any[] = [];
+
+    global.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const path = String(url).replace(/^.*\/api\/v1/, "").split("?")[0];
+      if (path === "/me/proposals/to-decide") {
+        return Promise.resolve({ ok: true, status: 200, statusText: "OK", json: async () => ({ proposals: [] }) });
+      }
+      if (path === "/auth/tokens" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        postBodies.push(body);
+        return Promise.resolve({
+          ok: true,
+          status: 201,
+          statusText: "Created",
+          json: async () => ({
+            id: "tok-limited-1",
+            token: "scf_limited_secret_456",
+            label: body.label,
+            kind: body.kind,
+            created_at: "2026-12-08T00:00:00Z",
+            expires_at: "2027-01-07T00:00:00Z",
+            scope: body.scope,
+          }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, statusText: "OK", json: async () => ({}) });
+    }) as unknown as typeof fetch;
+
+    render(<McpConnectFlyout open={true} onClose={vi.fn()} isAdmin={false} />);
+
+    // Pick data + build toolsets
+    fireEvent.click(screen.getByRole("checkbox", { name: /Build:/i }));
+
+    // Enable optional app & table limit
+    const limitToggle = screen.getByTestId("mcp-limit-token-toggle");
+    fireEvent.click(limitToggle);
+    expect(limitToggle).toBeChecked();
+
+    // Missing app/table triggers visible validation alert instead of sending an invalid scope
+    fireEvent.change(screen.getByLabelText(/Token label/i), { target: { value: "Bio Lab Bot" } });
+    fireEvent.submit(screen.getByTestId("mcp-mint-token-form"));
+    expect(await screen.findByTestId("mcp-mint-error")).toHaveAttribute("role", "alert");
+    expect(postBodies).toHaveLength(0);
+
+    // Fill app slug, table ID, and ops (read + create)
+    fireEvent.change(screen.getByLabelText(/App slug/i), { target: { value: "bio-lab-inventory" } });
+    fireEvent.change(screen.getByLabelText(/Table ID/i), { target: { value: "specimens" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /^Create$/i }));
+    fireEvent.submit(screen.getByTestId("mcp-mint-token-form"));
+
+    await waitFor(() => {
+      expect(postBodies).toHaveLength(1);
+    });
+    expect(postBodies[0]).toEqual({
+      label: "Bio Lab Bot",
+      days: 30,
+      kind: "agent",
+      scope: {
+        apps: ["bio-lab-inventory"],
+        tables: {
+          specimens: ["read", "create"],
+        },
+        toolsets: ["data", "build"],
+      },
+    });
+
+    const secretInput = (await screen.findByTestId("mcp-minted-secret-input")) as HTMLInputElement;
+    expect(secretInput.value).toBe("scf_limited_secret_456");
   });
 
   it("hides the admin toolset for non-admin users", async () => {
