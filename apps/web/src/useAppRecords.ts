@@ -25,6 +25,24 @@ export interface EditingCell {
   fieldName: string;
 }
 
+/** One row's field changes in a batched write. */
+export interface RecordBatchPatch {
+  recordId: string;
+  changes: Record<string, unknown>;
+}
+
+/** Supports both full-record saves `save(id, data, batchId?)` and single-field saves `save(id, fieldName, value, batchId?)`. */
+export type SaveRecordFn = {
+  (id: string, data: Record<string, unknown>, batchId?: string): Promise<void>;
+  (id: string, fieldName: string, value: unknown, batchId?: string): Promise<void>;
+};
+
+function newBatchUuid(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/[x]/g, () => Math.floor(Math.random() * 16).toString(16));
+}
+
 /** The names of the fields whose values differ. */
 function changedFields(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
   const names = new Set([...Object.keys(before), ...Object.keys(after)]);
@@ -137,7 +155,7 @@ export function useAppRecords(slug: string | null, tableId?: string) {
       if (version <= held.version || saving.current.has(id)) return;
       let fresh: AppRecord;
       try {
-        fresh = await apiClient.getRecord(slug, id);
+        fresh = await apiClient.getRecord(slug, id, tableId);
       } catch {
         return;
       }
@@ -149,7 +167,7 @@ export function useAppRecords(slug: string | null, tableId?: string) {
       setRecords((prev) => prev.map((r) => (r.id === id ? fresh : r)));
       mark(id);
     },
-    [slug, load, mark]
+    [slug, tableId, load, mark]
   );
 
   /** Who else has the app open, and this stream's id. */
@@ -192,9 +210,9 @@ export function useAppRecords(slug: string | null, tableId?: string) {
   }, [load]);
 
   const create = useCallback(
-    async (data: Record<string, unknown>) => {
+    async (data: Record<string, unknown>, batchId?: string) => {
       if (!slug) throw new Error("No app is open.");
-      const created = await apiClient.createRecord(slug, data);
+      const created = await apiClient.createRecord(slug, data, { batchId, tableId });
       setRecords((prev) => [created, ...prev]);
       // Its event may have come first and been counted as a change elsewhere.
       setOutside((prev) => {
@@ -205,26 +223,41 @@ export function useAppRecords(slug: string | null, tableId?: string) {
       });
       return created;
     },
-    [slug]
+    [slug, tableId]
   );
 
-  const save = useCallback(
-    async (id: string, data: Record<string, unknown>) => {
+  const save: SaveRecordFn = useCallback(
+    async (
+      id: string,
+      dataOrField: Record<string, unknown> | string,
+      valueOrBatchId?: unknown,
+      maybeBatchId?: string
+    ) => {
       if (!slug) throw new Error("No app is open.");
-      const current = records.find((r) => r.id === id);
+      const current = recordsRef.current.find((r) => r.id === id);
       if (!current) throw new Error("That record is not loaded.");
+      const data: Record<string, unknown> =
+        typeof dataOrField === "string"
+          ? { ...current.data, [dataOrField]: valueOrBatchId }
+          : dataOrField;
+      const batchId =
+        typeof dataOrField === "string"
+          ? maybeBatchId
+          : typeof valueOrBatchId === "string"
+            ? valueOrBatchId
+            : undefined;
       // A draft whose value someone else changed meanwhile is saved on the version it began with.
       const version = heldVersion.current.get(id) ?? current.version;
       heldVersion.current.delete(id);
       setChangedUnderEdit(null);
       saving.current.add(id);
       try {
-        const saved = await apiClient.updateRecord(slug, id, version, data);
+        const saved = await apiClient.updateRecord(slug, id, version, data, { batchId, tableId });
         setRecords((prev) => prev.map((r) => (r.id === id ? saved : r)));
         setNotice(null);
       } catch (e) {
         if (e instanceof ApiError && e.status === 409) {
-          const fresh = await apiClient.getRecord(slug, id);
+          const fresh = await apiClient.getRecord(slug, id, tableId);
           setRecords((prev) => prev.map((r) => (r.id === id ? fresh : r)));
           setNotice(sayError(e));
           return;
@@ -234,7 +267,79 @@ export function useAppRecords(slug: string | null, tableId?: string) {
         saving.current.delete(id);
       }
     },
-    [slug, records]
+    [slug, tableId]
+  ) as SaveRecordFn;
+
+  /**
+   * Coalesces multiple field edits targeting the same record into one PATCH per row,
+   * sharing one UUID `x-scaffoldry-batch` header so the whole operation can be undone as one.
+   */
+  const saveBatch = useCallback(
+    async (patches: RecordBatchPatch[], batchId?: string): Promise<void> => {
+      if (!slug) throw new Error("No app is open.");
+      if (patches.length === 0) return;
+
+      const effectiveBatchId = batchId || newBatchUuid();
+      const coalesced = new Map<string, Record<string, unknown>>();
+      for (const patch of patches) {
+        const existing = coalesced.get(patch.recordId);
+        if (existing) {
+          Object.assign(existing, patch.changes);
+        } else {
+          coalesced.set(patch.recordId, { ...patch.changes });
+        }
+      }
+
+      const updatedMap = new Map<string, AppRecord>();
+      let conflictNotice: string | null = null;
+      setChangedUnderEdit(null);
+
+      try {
+        for (const [recordId, changes] of coalesced.entries()) {
+          const current = recordsRef.current.find((r) => r.id === recordId);
+          if (!current) continue;
+          const version = heldVersion.current.get(recordId) ?? current.version;
+          heldVersion.current.delete(recordId);
+          const mergedData = { ...current.data, ...changes };
+          saving.current.add(recordId);
+          try {
+            const saved = await apiClient.updateRecord(slug, recordId, version, mergedData, {
+              batchId: effectiveBatchId,
+              tableId,
+            });
+            updatedMap.set(recordId, saved);
+          } catch (e) {
+            if (e instanceof ApiError && e.status === 409) {
+              const fresh = await apiClient.getRecord(slug, recordId, tableId);
+              updatedMap.set(recordId, fresh);
+              conflictNotice = sayError(e);
+            } else {
+              throw e;
+            }
+          } finally {
+            saving.current.delete(recordId);
+          }
+        }
+      } finally {
+        if (updatedMap.size > 0) {
+          setRecords((prev) => prev.map((r) => updatedMap.get(r.id) ?? r));
+        }
+      }
+
+      setNotice(conflictNotice);
+    },
+    [slug, tableId]
+  );
+
+  /** Asks the server to undo a batch of record changes and reloads the current table rows. */
+  const undoBatch = useCallback(
+    async (batchId: string): Promise<{ batch_id: string; records: number }> => {
+      if (!slug) throw new Error("No app is open.");
+      const result = await apiClient.undoBatch(slug, batchId);
+      await load();
+      return result;
+    },
+    [slug, load]
   );
 
   const remove = useCallback(
@@ -242,13 +347,13 @@ export function useAppRecords(slug: string | null, tableId?: string) {
       if (!slug) throw new Error("No app is open.");
       deleting.current.add(id);
       try {
-        await apiClient.deleteRecord(slug, id);
+        await apiClient.deleteRecord(slug, id, tableId);
       } finally {
         deleting.current.delete(id);
       }
       setRecords((prev) => prev.filter((r) => r.id !== id));
     },
-    [slug]
+    [slug, tableId]
   );
 
   return {
@@ -261,6 +366,8 @@ export function useAppRecords(slug: string | null, tableId?: string) {
     reload: load,
     create,
     save,
+    saveBatch,
+    undoBatch,
     remove,
     updatedByOthers,
     outsideChanges: outside.size,

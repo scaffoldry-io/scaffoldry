@@ -649,7 +649,34 @@ const request = async <T>(path: string, options: RequestInit = {}): Promise<T> =
 
 /** Undoes a batch of record changes. The answer names the batch the undo wrote, which undoes the undo. */
 export const undoBatch = (appSlug: string, batchId: string): Promise<{ batch_id: string; records: number }> =>
-  request(`/apps/${appSlug}/history/${batchId}/undo`, { method: "POST", body: JSON.stringify({}) });
+  request(`/apps/${encodeURIComponent(appSlug)}/history/${encodeURIComponent(batchId)}/undo`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+
+/** Optional write scope for record endpoints: server batch UUID header and non-default table path. */
+export interface RecordWriteOptions {
+  batchId?: string;
+  tableId?: string;
+}
+
+const resolveRecordWriteOptions = (
+  batchIdOrOptions?: string | RecordWriteOptions,
+  tableIdArg?: string
+): RecordWriteOptions => {
+  if (typeof batchIdOrOptions === "object" && batchIdOrOptions !== null) {
+    return batchIdOrOptions;
+  }
+  return { batchId: batchIdOrOptions, tableId: tableIdArg };
+};
+
+const recordCollectionPath = (slug: string, tableId?: string): string =>
+  tableId
+    ? `/apps/${encodeURIComponent(slug)}/tables/${encodeURIComponent(tableId)}/records`
+    : `/apps/${encodeURIComponent(slug)}/records`;
+
+const recordItemPath = (slug: string, id: string, tableId?: string): string =>
+  `${recordCollectionPath(slug, tableId)}/${encodeURIComponent(id)}`;
 
 /** Writes the old values of some fields of a record back, as one new version. */
 export const restoreRecord = (appSlug: string, recordId: string, body: { to_version: number; fields?: string[]; version: number }) =>
@@ -2347,23 +2374,48 @@ export const apiClient = {
     return Array.isArray(res?.records) ? res.records : [];
   },
 
-  getRecord: async (slug: string, id: string): Promise<AppRecord> => {
-    return request<AppRecord>(`/apps/${encodeURIComponent(slug)}/records/${encodeURIComponent(id)}`);
+  getRecord: async (slug: string, id: string, tableId?: string): Promise<AppRecord> => {
+    return request<AppRecord>(recordItemPath(slug, id, tableId));
   },
 
-  createRecord: async (slug: string, data: Record<string, unknown>): Promise<AppRecord> => {
-    return request<AppRecord>(`/apps/${encodeURIComponent(slug)}/records`, { method: "POST", body: JSON.stringify({ data }) });
+  createRecord: async (
+    slug: string,
+    data: Record<string, unknown>,
+    batchIdOrOptions?: string | RecordWriteOptions,
+    tableIdArg?: string
+  ): Promise<AppRecord> => {
+    const { batchId, tableId } = resolveRecordWriteOptions(batchIdOrOptions, tableIdArg);
+    const headers = batchId ? { "x-scaffoldry-batch": batchId } : undefined;
+    return request<AppRecord>(recordCollectionPath(slug, tableId), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ data }),
+    });
   },
 
-  updateRecord: async (slug: string, id: string, version: number, data: Record<string, unknown>): Promise<AppRecord> => {
-    return request<AppRecord>(`/apps/${encodeURIComponent(slug)}/records/${encodeURIComponent(id)}`, {
+  updateRecord: async (
+    slug: string,
+    id: string,
+    version: number,
+    data: Record<string, unknown>,
+    batchIdOrOptions?: string | RecordWriteOptions,
+    tableIdArg?: string
+  ): Promise<AppRecord> => {
+    const { batchId, tableId } = resolveRecordWriteOptions(batchIdOrOptions, tableIdArg);
+    const headers = batchId ? { "x-scaffoldry-batch": batchId } : undefined;
+    return request<AppRecord>(recordItemPath(slug, id, tableId), {
       method: "PATCH",
+      headers,
       body: JSON.stringify({ version, data }),
     });
   },
 
-  deleteRecord: async (slug: string, id: string): Promise<void> => {
-    await request<null>(`/apps/${encodeURIComponent(slug)}/records/${encodeURIComponent(id)}`, { method: "DELETE" });
+  deleteRecord: async (slug: string, id: string, tableId?: string): Promise<void> => {
+    await request<null>(recordItemPath(slug, id, tableId), { method: "DELETE" });
+  },
+
+  undoBatch: async (appSlug: string, batchId: string): Promise<{ batch_id: string; records: number }> => {
+    return undoBatch(appSlug, batchId);
   },
 
   /** The apps the signed-in person can reach, and how. */

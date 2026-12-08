@@ -25,9 +25,13 @@ export interface RecordDetailDrawerProps {
   onDuplicateRecord: (recordId: string) => void;
   onDeleteRecord: (recordId: string) => void;
   /** Opens another record's drawer, from a linked records section. */
-  onOpenRecord?: (tableId: string, recordId: string) => void;
+  onOpenRecord?: (tableId: string, recordId: string, targetAppSlug?: string) => void;
   /** Who is looking. It decides which tabs show and what they offer. Without it, the drawer shows Details only. */
   viewer?: { eppn: string; role: "owner" | "admin" | "editor" | "commenter" | "viewer"; compliance?: boolean };
+  /** Optional banner rendered at the top of the drawer frame (e.g. nested drill-in breadcrumb bar). */
+  headerBanner?: React.ReactNode;
+  /** When true, also shows the RecordHistory section directly inside the Details view. */
+  showInlineHistory?: boolean;
 }
 
 export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
@@ -42,6 +46,8 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
   onDeleteRecord,
   onOpenRecord,
   viewer,
+  headerBanner,
+  showInlineHistory = false,
 }) => {
   if (!selectedRecordId) return null;
   const activeDetailRecord = (activeTable.records || []).find(
@@ -147,6 +153,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--md-sys-color-scrim)] backdrop-blur-xs p-4"
     >
       <div className="bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] border border-[var(--md-sys-color-outline-variant)]/50 rounded-3xl shadow-[var(--md-sys-elevation-3)] max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+        {headerBanner}
         {/* DRAWER HEADER */}
         <div className="px-6 py-5 border-b border-[var(--md-sys-color-outline-variant)]/40 flex items-center justify-between bg-[var(--md-sys-color-surface-container-low)]">
           <div className="space-y-1.5 flex-1 mr-4">
@@ -647,6 +654,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                                     {f.label}
                                   </th>
                                 ))}
+                              {onOpenRecord && <th className="py-2 px-3 text-right">Action</th>}
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[var(--md-sys-color-outline-variant)]/30">
@@ -666,6 +674,17 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                                         : String(lr[f.name] ?? "")}
                                     </td>
                                   ))}
+                                {onOpenRecord && (
+                                  <td className="py-2 px-3 text-right">
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenRecord(relTable.id, String(lr.id))}
+                                      className="underline text-[var(--md-sys-color-primary)] cursor-pointer"
+                                    >
+                                      Open
+                                    </button>
+                                  </td>
+                                )}
                               </tr>
                             ))}
                           </tbody>
@@ -677,6 +696,23 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
               </div>
             )}
           </div>
+
+          {showInlineHistory && appSlug && (
+            <section
+              aria-label="Record history"
+              className="space-y-3 rounded-2xl bg-[var(--md-sys-color-surface-container-low)] p-5 border border-[var(--md-sys-color-outline-variant)]/40"
+            >
+              <h4 className="text-xs font-semibold text-[var(--md-sys-color-on-surface-variant)] uppercase tracking-wider">
+                History
+              </h4>
+              <RecordHistory
+                appSlug={appSlug}
+                recordId={activeDetailRecord.id}
+                fields={activeTable.fields}
+                canRestore={Boolean(viewer && ["owner", "admin", "editor"].includes(viewer.role))}
+              />
+            </section>
+          )}
           </>
           )}
         </div>
