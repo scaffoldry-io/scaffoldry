@@ -17,8 +17,9 @@ const AppBuilder = lazy(() => import("./AppBuilder").then((m) => ({ default: m.A
 const PublishedAppView = lazy(() => import("./PublishedAppView").then((m) => ({ default: m.PublishedAppView })));
 const StandaloneIntakeForm = lazy(() => import("./StandaloneIntakeForm").then((m) => ({ default: m.StandaloneIntakeForm })));
 import { AdminConsole } from "./admin/AdminConsole";
-import { ADMIN_HUBS, getHubForTab, type AdminHubId, type AdminTab } from "./admin/adminHubs";
+import { ADMIN_HUBS, getHubForTab, getTabDef, type AdminHubId, type AdminTab } from "./admin/adminHubs";
 import { MyWork, MyWorkNav } from "./MyWork";
+import { McpConnectFlyout } from "./McpConnectFlyout";
 
 /** `/work`, with or without a query. Not `/workspace/...`, which starts with the same letters. */
 const isWorkPath = (p: string) => p === "/work" || p.startsWith("/work?") || p.startsWith("/work/");
@@ -693,6 +694,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
   });
   const [ledger, setLedger] = useState<LedgerEntryItem[]>(INITIAL_LEDGER);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [mcpFlyoutOpen, setMcpFlyoutOpen] = useState(false);
   const [collapsedHubs, setCollapsedHubs] = useState<Record<AdminHubId, boolean>>({
     overview: false,
     people_access: false,
@@ -1601,8 +1603,35 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [authToken]);
 
+  // Allow embedded views (such as TodayHome inside MyWork) to open the MCP flyout or navigate cleanly.
+  useEffect(() => {
+    const onOpenMcp = () => setMcpFlyoutOpen(true);
+    const onNavigateEvent = (e: Event) => {
+      const targetPath = (e as CustomEvent<string>).detail;
+      if (typeof targetPath === "string" && targetPath.startsWith("/")) {
+        navigateTo(targetPath);
+      }
+    };
+    window.addEventListener("scaffoldry:open-mcp-flyout", onOpenMcp);
+    window.addEventListener("scaffoldry:navigate", onNavigateEvent);
+    return () => {
+      window.removeEventListener("scaffoldry:open-mcp-flyout", onOpenMcp);
+      window.removeEventListener("scaffoldry:navigate", onNavigateEvent);
+    };
+  }, []);
+
   const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
     const items: CommandPaletteItem[] = [
+      {
+        id: "action-mcp-connect",
+        label: "Connect AI Tool (MCP)",
+        subtitle: "Copy MCP endpoint, mint scoped agent tokens, and review AI proposals",
+        group: "AI & Integrations",
+        keywords: ["mcp", "ai", "claude", "codex", "agent", "token", "connect"],
+        onSelect: () => {
+          setMcpFlyoutOpen(true);
+        },
+      },
       {
         id: "nav-work",
         label: "Today / My Work",
@@ -1627,10 +1656,10 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
       },
       {
         id: "nav-datasets",
-        label: "Datasets & Lattice",
-        subtitle: "Published institutional datasets",
+        label: "Data Navigator",
+        subtitle: "Institutional taxonomy, published datasets, apps, and permissions",
         group: "Workspace",
-        keywords: ["data", "tables", "lattice", "datasets"],
+        keywords: ["data", "navigator", "catalog", "taxonomy", "tables", "lattice", "datasets"],
         onSelect: () => {
           setMainView("datasets");
           navigateTo("/datasets");
@@ -2074,14 +2103,14 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
           )}
         </div>
 
-        {/* Center: Quick Jump (⌘K) Pill & Inline Filter */}
-        <div className="flex-1 max-w-lg mx-3 hidden md:flex items-center gap-2">
+        {/* Center: Quick Jump (⌘K) Pill, AI / MCP Hub Trigger & Inline Filter */}
+        <div className="flex-1 max-w-xl mx-2 md:mx-3 flex items-center justify-end md:justify-start gap-2 min-w-0">
           <button
             type="button"
             data-testid="command-palette-trigger"
             onClick={() => setCommandPaletteOpen(true)}
             aria-label="Quick jump (Command K)"
-            className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-full bg-[var(--md-sys-color-surface-container-lowest)] hover:bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)]/80 text-xs text-[var(--md-sys-color-on-surface-variant)] transition-colors cursor-pointer shrink-0 min-w-[190px]"
+            className="hidden md:flex items-center justify-between gap-3 px-3.5 py-2 rounded-full bg-[var(--md-sys-color-surface-container-lowest)] hover:bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)]/80 text-xs text-[var(--md-sys-color-on-surface-variant)] transition-colors cursor-pointer shrink-0 min-w-[180px]"
           >
             <span className="flex items-center gap-2 truncate">
               <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2094,8 +2123,21 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
             </kbd>
           </button>
 
+          <button
+            type="button"
+            data-testid="open-mcp-flyout-btn"
+            onClick={() => setMcpFlyoutOpen(true)}
+            aria-label="Connect AI Tool (MCP)"
+            className="m3-mcp-pill cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+            </svg>
+            <span>AI / MCP</span>
+          </button>
+
           {!isAdminPath && (
-            <div className="relative flex-1 min-w-0">
+            <div className="relative flex-1 min-w-0 hidden md:block">
               <input
                 type="text"
                 value={searchQuery}
@@ -2312,6 +2354,109 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
           </div>
         </div>
       </header>
+
+      {/* DYNAMIC DRILL-IN BREADCRUMB STRIP */}
+      {(() => {
+        const crumbs: { label: string; onClick?: () => void }[] = [];
+        const goHome = () => {
+          setActiveWorkspaceApp(null);
+          setMainView("workspaces");
+          navigateTo("/");
+        };
+
+        if (isAdminPath) {
+          const hub = getHubForTab(adminTab);
+          const tabDef = getTabDef(adminTab);
+          crumbs.push({ label: "Home", onClick: goHome });
+          crumbs.push({
+            label: "Admin",
+            onClick: () => {
+              setAdminTab("overview");
+              navigateTo("/admin");
+            },
+          });
+          if (hub.tabs.length > 1) {
+            crumbs.push({
+              label: hub.label,
+              onClick: () => {
+                setAdminTab(hub.tabs[0].id);
+                navigateTo(hub.tabs[0].path);
+              },
+            });
+          }
+          crumbs.push({ label: tabDef.label });
+        } else if (mainView === "datasets") {
+          crumbs.push({ label: "Home", onClick: goHome });
+          crumbs.push({ label: "Data Navigator" });
+        } else if (mainView === "work") {
+          crumbs.push({ label: "Home", onClick: goHome });
+          crumbs.push({ label: "My Work" });
+        } else if (mainView === "myapps") {
+          crumbs.push({ label: "Home", onClick: goHome });
+          crumbs.push({ label: "My Apps" });
+        } else if (mainView === "policies") {
+          crumbs.push({ label: "Home", onClick: goHome });
+          crumbs.push({ label: "Policies" });
+        } else if (activeWorkspaceApp) {
+          crumbs.push({ label: "Home", onClick: goHome });
+          crumbs.push({
+            label: currentWorkspace.name,
+            onClick: () => setActiveWorkspaceApp(null),
+          });
+          crumbs.push({ label: activeWorkspaceApp.title });
+        } else if (currentPath.startsWith("/workspace/")) {
+          crumbs.push({ label: "Home", onClick: goHome });
+          crumbs.push({
+            label: "Workspace",
+            onClick: () => {
+              setActiveWorkspaceId("all");
+              navigateTo("/");
+            },
+          });
+          crumbs.push({ label: currentWorkspace.name });
+        }
+
+        if (crumbs.length === 0) return null;
+
+        return (
+          <nav
+            aria-label="Breadcrumb"
+            data-testid="dynamic-breadcrumb-bar"
+            className="m3-breadcrumb-bar"
+          >
+            <ol className="flex items-center flex-wrap gap-1.5">
+              {crumbs.map((crumb, index) => {
+                const isLast = index === crumbs.length - 1;
+                return (
+                  <li key={`${crumb.label}-${index}`} className="inline-flex items-center gap-1.5">
+                    {index > 0 && (
+                      <span aria-hidden="true" className="opacity-50 select-none">
+                        ›
+                      </span>
+                    )}
+                    {isLast || !crumb.onClick ? (
+                      <span
+                        aria-current={isLast ? "page" : undefined}
+                        className="font-semibold text-[var(--md-sys-color-on-surface)]"
+                      >
+                        {crumb.label}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={crumb.onClick}
+                        className="font-medium text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-primary)] hover:underline cursor-pointer transition-colors"
+                      >
+                        {crumb.label}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
+          </nav>
+        );
+      })()}
 
       {/* BODY WITH NAVIGATION RAIL & MAIN CONTENT */}
       <div className="flex-1 flex overflow-hidden">
@@ -2716,6 +2861,31 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                     <MyWorkNav active={mainView === "work"} expanded={navRailExpanded} onOpen={() => navigateTo("/work")} />
                     <button
                       type="button"
+                      data-testid="nav-data-navigator-btn"
+                      aria-label="Data Navigator"
+                      onClick={() => {
+                        setMainView("datasets");
+                        navigateTo("/datasets");
+                      }}
+                      className={`w-full flex items-center gap-3 px-3 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                        mainView === "datasets"
+                          ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                          : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70 hover:text-[var(--md-sys-color-on-surface)]"
+                      }`}
+                      title="Data Navigator: Institutional taxonomy, datasets, apps & permissions"
+                    >
+                      <span className="text-sm shrink-0">🗄️</span>
+                      {navRailExpanded && (
+                        <span className="flex-1 text-left flex items-center justify-between truncate">
+                          <span className="truncate">Data Navigator</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)] font-mono font-bold">
+                            4
+                          </span>
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
                       aria-label="My apps"
                       onClick={() => {
                         setMainView("myapps");
@@ -2756,29 +2926,6 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                     >
                       <span className="text-sm shrink-0">📜</span>
                       {navRailExpanded && <span className="flex-1 text-left truncate">Policies</span>}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMainView("datasets");
-                        navigateTo("/datasets");
-                      }}
-                      className={`w-full flex items-center gap-3 px-3 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
-                        mainView === "datasets"
-                          ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
-                          : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70 hover:text-[var(--md-sys-color-on-surface)]"
-                      }`}
-                      title="Published Institutional Datasets & Relational Lattice"
-                    >
-                      <span className="text-sm shrink-0">🗄️</span>
-                      {navRailExpanded && (
-                        <span className="flex-1 text-left flex items-center justify-between truncate">
-                          <span className="truncate">Datasets &amp; Lattice</span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)] font-mono font-bold">
-                            4
-                          </span>
-                        </span>
-                      )}
                     </button>
 
                     <button
@@ -2917,14 +3064,14 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
             /* PRIMARY END-USER WORKSPACE CANVAS (/) */
             <div className="space-y-6 max-w-7xl mx-auto">
               {/* Workspace Header Banner */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs flex flex-wrap items-center justify-between gap-4">
+              <div className="m3-hero-surface p-5 flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center gap-3.5">
-                  <div className="w-12 h-12 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 flex items-center justify-center text-2xl shadow-xs">
+                  <div className="w-12 h-12 rounded-2xl bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] border border-[var(--md-sys-color-mcp-border)] flex items-center justify-center text-2xl shadow-xs">
                     {currentWorkspace.icon}
                   </div>
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <h1 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">
+                      <h1 className="m3-headline text-lg">
                         {currentWorkspace.name}
                       </h1>
                       <span className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded border ${
@@ -3036,7 +3183,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                 {workspaceApps.map((app) => (
                   <div
                     key={app.slug}
-                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600 rounded-xl p-5 shadow-xs transition-all flex flex-col justify-between"
+                    className="m3-interactive-card p-5 flex flex-col justify-between"
                   >
                     <div>
                       {/* Card Header */}
@@ -3256,6 +3403,18 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
         open={commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
         items={commandPaletteItems}
+      />
+
+      <McpConnectFlyout
+        open={mcpFlyoutOpen}
+        onClose={() => setMcpFlyoutOpen(false)}
+        isAdmin={activePersona.isAdmin || activePersona.affiliation === "central_admin"}
+        eppn={activePersona.eppn}
+        onNavigateToProposals={(proposalId) => {
+          setMcpFlyoutOpen(false);
+          setMainView("work");
+          navigateTo(proposalId ? `/work?proposal=${encodeURIComponent(proposalId)}` : "/work");
+        }}
       />
     </div>
   );

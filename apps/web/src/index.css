@@ -57,6 +57,14 @@
     --md-sys-color-info-container: #d2eeff;
     --md-sys-color-on-info-container: #001e2e;
 
+    /* M3 Expressive Accent & MCP Tokens (Light) */
+    --md-sys-color-accent-gradient: linear-gradient(135deg, #3451b2 0%, #5b45b8 55%, #0d658f 100%);
+    --md-sys-color-hero-bg: linear-gradient(135deg, #ffffff 0%, #eef2ff 54%, #e6f4f8 100%);
+    --md-sys-color-hero-border: rgba(52, 81, 178, 0.22);
+    --md-sys-color-mcp-container: #e3e8ff;
+    --md-sys-color-on-mcp-container: #142263;
+    --md-sys-color-mcp-border: rgba(52, 81, 178, 0.28);
+
     /* Elevation Shadows (Light) */
     --md-sys-elevation-1: 0 1px 2px rgba(24, 28, 32, 0.08), 0 1px 3px 1px rgba(24, 28, 32, 0.05);
     --md-sys-elevation-2: 0 1px 2px rgba(24, 28, 32, 0.1), 0 2px 6px 2px rgba(24, 28, 32, 0.07);
@@ -102,12 +110,12 @@
     --md-sys-color-tertiary-container: #543e5e;
     --md-sys-color-on-tertiary-container: #f6d9ff;
 
-    --md-sys-color-surface: #101318;
-    --md-sys-color-surface-container-lowest: #0b0e13;
-    --md-sys-color-surface-container-low: #181c22;
-    --md-sys-color-surface-container: #1d2129;
-    --md-sys-color-surface-container-high: #272c36;
-    --md-sys-color-surface-container-highest: #323845;
+    --md-sys-color-surface: #0e121a;
+    --md-sys-color-surface-container-lowest: #090c12;
+    --md-sys-color-surface-container-low: #151a24;
+    --md-sys-color-surface-container: #1b212e;
+    --md-sys-color-surface-container-high: #242b3b;
+    --md-sys-color-surface-container-highest: #2e3649;
 
     --md-sys-color-on-surface: #e2e5ec;
     --md-sys-color-on-surface-variant: #c4c6d0;
@@ -135,6 +143,14 @@
     --md-sys-color-on-info: #00344d;
     --md-sys-color-info-container: #004b6e;
     --md-sys-color-on-info-container: #d2eeff;
+
+    /* M3 Expressive Accent & MCP Tokens (Dark) */
+    --md-sys-color-accent-gradient: linear-gradient(135deg, #8fa7ff 0%, #b59cff 52%, #68d0e8 100%);
+    --md-sys-color-hero-bg: linear-gradient(135deg, #161b26 0%, #1b2238 56%, #132533 100%);
+    --md-sys-color-hero-border: rgba(180, 197, 255, 0.24);
+    --md-sys-color-mcp-container: #1f2b57;
+    --md-sys-color-on-mcp-container: #dbe4ff;
+    --md-sys-color-mcp-border: rgba(180, 197, 255, 0.34);
 
     /* Elevation Shadows (Dark) */
     --md-sys-elevation-1: 0 1px 3px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
@@ -290,6 +306,85 @@
     border-radius: var(--md-sys-shape-full);
     font-weight: 600;
   }
+
+  .m3-hero-surface {
+    background: var(--md-sys-color-hero-bg);
+    color: var(--md-sys-color-on-surface);
+    border: 1px solid var(--md-sys-color-hero-border);
+    border-radius: var(--md-sys-shape-xl);
+    box-shadow: var(--md-sys-elevation-1);
+  }
+
+  .m3-interactive-card {
+    background-color: var(--md-sys-color-surface-container-lowest);
+    color: var(--md-sys-color-on-surface);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-sys-shape-lg);
+    box-shadow: var(--md-sys-elevation-1);
+    transition: transform 150ms cubic-bezier(0.2, 0, 0, 1),
+      border-color 150ms cubic-bezier(0.2, 0, 0, 1),
+      box-shadow 150ms cubic-bezier(0.2, 0, 0, 1),
+      background-color 150ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .m3-interactive-card:hover:not(:disabled) {
+    transform: translateY(-2px);
+    border-color: var(--md-sys-color-primary);
+    box-shadow: var(--md-sys-elevation-2);
+  }
+
+  .m3-display {
+    font-size: clamp(1.375rem, 2vw, 1.875rem);
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+    font-weight: 700;
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .m3-headline {
+    font-size: var(--md-sys-typescale-headline-size);
+    line-height: var(--md-sys-typescale-headline-leading);
+    letter-spacing: -0.02em;
+    font-weight: 650;
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .m3-mcp-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4375rem;
+    padding: 0.4375rem 0.9375rem;
+    border-radius: var(--md-sys-shape-full);
+    background-color: var(--md-sys-color-mcp-container);
+    color: var(--md-sys-color-on-mcp-container);
+    border: 1px solid var(--md-sys-color-mcp-border);
+    font-size: var(--md-sys-typescale-label-size);
+    font-weight: 600;
+    line-height: 1.125rem;
+    transition: transform 150ms cubic-bezier(0.2, 0, 0, 1),
+      border-color 150ms cubic-bezier(0.2, 0, 0, 1),
+      box-shadow 150ms cubic-bezier(0.2, 0, 0, 1),
+      filter 150ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .m3-mcp-pill:hover:not(:disabled) {
+    border-color: var(--md-sys-color-primary);
+    box-shadow: var(--md-sys-elevation-1);
+    transform: translateY(-1px);
+  }
+
+  .m3-breadcrumb-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    padding: 0.5rem 1.25rem;
+    background-color: var(--md-sys-color-surface-container-low);
+    border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
+    color: var(--md-sys-color-on-surface-variant);
+    font-size: var(--md-sys-typescale-label-size);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -300,6 +395,11 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  .m3-interactive-card:hover:not(:disabled),
+  .m3-mcp-pill:hover:not(:disabled) {
+    transform: none !important;
   }
 }
 
