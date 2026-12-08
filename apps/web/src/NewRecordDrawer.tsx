@@ -32,7 +32,7 @@ export function requiredFields(fields: FieldSpec[]): FieldSpec[] {
 
 const NUMERIC = new Set(["Number", "Currency", "Percent", "Rating"]);
 const TOGGLE = new Set(["Boolean", "Checkbox"]);
-const INPUT = "w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm text-gray-900 dark:text-gray-100";
+const INPUT = "w-full px-3.5 py-2.5 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] text-sm text-[var(--md-sys-color-on-surface)] focus:outline-none focus:border-[var(--md-sys-color-primary)] transition-colors";
 
 interface Props {
   open: boolean;
@@ -86,48 +86,57 @@ export const NewRecordDrawer: React.FC<Props> = ({ open, onClose, fields, onSubm
 
   return (
     <Drawer open={open} onClose={onClose} title="New record" testId="new-record-drawer">
-      <form onSubmit={submit} className="space-y-4">
-        {formError && <p role="alert" className="text-sm font-medium text-red-600 dark:text-red-400">{formError}</p>}
-        {fields.map((f) => {
-          const id = `new-record-${f.name}`;
-          const v = values[f.name];
-          return (
-            <FormField key={f.name} id={id} label={f.label} required={f.required} error={fieldErrors[f.name]}>
-              {(p) => {
-                if (TOGGLE.has(f.field_type)) {
-                  return <input {...p} type="checkbox" checked={v === true} onChange={(e) => set(f.name, e.target.checked)} />;
-                }
-                if (f.field_type === "Select") {
-                  const options = (f.select_options ?? []).map((o, i) => normalizeSelectOption(o, i));
+      <form onSubmit={submit} className="space-y-5">
+        {formError && (
+          <p
+            role="alert"
+            className="text-sm font-medium text-[var(--md-sys-color-on-bad-container)] bg-[var(--md-sys-color-bad-container)] rounded-2xl px-4 py-2.5"
+          >
+            {formError}
+          </p>
+        )}
+        <div className="rounded-2xl bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/40 p-4 space-y-4">
+          {fields.map((f) => {
+            const id = `new-record-${f.name}`;
+            const v = values[f.name];
+            return (
+              <FormField key={f.name} id={id} label={f.label} required={f.required} error={fieldErrors[f.name]}>
+                {(p) => {
+                  if (TOGGLE.has(f.field_type)) {
+                    return <input {...p} type="checkbox" className="accent-[var(--md-sys-color-primary)] h-4 w-4 rounded cursor-pointer" checked={v === true} onChange={(e) => set(f.name, e.target.checked)} />;
+                  }
+                  if (f.field_type === "Select") {
+                    const options = (f.select_options ?? []).map((o, i) => normalizeSelectOption(o, i));
+                    return (
+                      <select {...p} className={INPUT} value={(v as string) ?? ""} onChange={(e) => set(f.name, e.target.value)}>
+                        <option value="">Choose one</option>
+                        {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                      </select>
+                    );
+                  }
+                  if (f.field_type === "LongText") {
+                    return <textarea {...p} className={INPUT} rows={4} value={(v as string) ?? ""} onChange={(e) => set(f.name, e.target.value)} />;
+                  }
+                  const type = NUMERIC.has(f.field_type) ? "number" : f.field_type === "Date" ? "date" : f.field_type === "DateTime" ? "datetime-local" : "text";
                   return (
-                    <select {...p} className={INPUT} value={(v as string) ?? ""} onChange={(e) => set(f.name, e.target.value)}>
-                      <option value="">Choose one</option>
-                      {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
-                    </select>
+                    <input
+                      {...p}
+                      type={type}
+                      className={INPUT}
+                      value={(v as string | number) ?? ""}
+                      onChange={(e) => set(f.name, type === "number" && e.target.value !== "" ? Number(e.target.value) : e.target.value)}
+                    />
                   );
-                }
-                if (f.field_type === "LongText") {
-                  return <textarea {...p} className={INPUT} rows={4} value={(v as string) ?? ""} onChange={(e) => set(f.name, e.target.value)} />;
-                }
-                const type = NUMERIC.has(f.field_type) ? "number" : f.field_type === "Date" ? "date" : f.field_type === "DateTime" ? "datetime-local" : "text";
-                return (
-                  <input
-                    {...p}
-                    type={type}
-                    className={INPUT}
-                    value={(v as string | number) ?? ""}
-                    onChange={(e) => set(f.name, type === "number" && e.target.value !== "" ? Number(e.target.value) : e.target.value)}
-                  />
-                );
-              }}
-            </FormField>
-          );
-        })}
-        <div className="flex justify-end gap-2 pt-2">
-          <button type="button" onClick={onClose} className="px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 text-sm cursor-pointer">
+                }}
+              </FormField>
+            );
+          })}
+        </div>
+        <div className="flex justify-end gap-2.5 pt-1">
+          <button type="button" onClick={onClose} className="m3-btn-outlined cursor-pointer">
             Cancel
           </button>
-          <button type="submit" disabled={saving} className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-60">
+          <button type="submit" disabled={saving} className="m3-btn-filled cursor-pointer">
             {saving ? "Saving" : "Save record"}
           </button>
         </div>

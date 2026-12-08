@@ -136,7 +136,7 @@ export const MultiViewWorkspace: React.FC<Props> = ({
   const kanbanStatuses = kanbanStages.map((s) => s.label);
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden">
+    <div className="flex-1 flex flex-col h-full bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-on-surface)] overflow-hidden">
       <Drawer
         open={openedId !== null}
         onClose={() => setOpenedId(null)}
@@ -144,42 +144,45 @@ export const MultiViewWorkspace: React.FC<Props> = ({
         testId="record-drawer"
       >
         {openedId && (
-          <section aria-label="Record history" className="space-y-2">
-            <h3 className="text-sm font-semibold">History</h3>
+          <section
+            aria-label="Record history"
+            className="space-y-3 rounded-2xl bg-[var(--md-sys-color-surface-container-low)] p-4 border border-[var(--md-sys-color-outline-variant)]/40"
+          >
+            <h3 className="text-sm font-semibold text-[var(--md-sys-color-on-surface)]">History</h3>
             <RecordHistory appSlug={app.slug} recordId={openedId} fields={fields} canRestore={false} />
           </section>
         )}
       </Drawer>
       <NewRecordDrawer open={newRecordOpen} onClose={() => setNewRecordOpen(false)} fields={needed} onSubmit={storeNewRecord} />
       {/* Top Application Bar */}
-      <header className="px-6 py-3.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4 shrink-0 shadow-xs">
-        <div className="flex items-center gap-3">
+      <header className="px-6 py-4 bg-[var(--md-sys-color-surface-container-lowest)] border-b border-[var(--md-sys-color-outline-variant)]/50 flex flex-wrap items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-3.5 min-w-0">
           <button
             type="button"
             onClick={onBack}
-            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] hover:bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] text-xs font-medium cursor-pointer transition-colors shrink-0"
           >
             <span>←</span>
             <span>All Apps</span>
           </button>
 
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-base font-bold text-slate-900 dark:text-white">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h1 className="text-lg font-semibold tracking-tight text-[var(--md-sys-color-on-surface)] truncate">
                 {app.title}
               </h1>
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]">
                 {app.department}
               </span>
               <PresenceAvatars present={present} />
             </div>
-            <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            <div className="flex items-center gap-2.5 text-xs text-[var(--md-sys-color-on-surface-variant)] mt-0.5 flex-wrap">
               {app.customDomain && (
                 <>
-                  <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
+                  <span className="font-mono text-[11px] text-[var(--md-sys-color-primary)]">
                     🔗 {app.customDomain}
                   </span>
-                  <span>·</span>
+                  <span aria-hidden="true">·</span>
                 </>
               )}
               <span>
@@ -190,11 +193,11 @@ export const MultiViewWorkspace: React.FC<Props> = ({
         </div>
 
         {/* Right Top Actions */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
             onClick={handleExportCsv}
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] hover:bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] text-xs font-medium cursor-pointer transition-colors"
           >
             📥 Export CSV
           </button>
@@ -204,7 +207,11 @@ export const MultiViewWorkspace: React.FC<Props> = ({
               type="button"
               aria-pressed={showActivity}
               onClick={() => setShowActivity((v) => !v)}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer transition-colors"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium cursor-pointer transition-colors ${
+                showActivity
+                  ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]"
+                  : "border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] hover:bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)]"
+              }`}
             >
               Activity
             </button>
@@ -213,7 +220,7 @@ export const MultiViewWorkspace: React.FC<Props> = ({
           <button
             type="button"
             onClick={onOpenStudio}
-            className="px-3 py-1.5 rounded-lg border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/40 hover:bg-purple-100 dark:hover:bg-purple-900/60 text-purple-700 dark:text-purple-300 text-xs font-semibold cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] hover:brightness-95 text-xs font-medium cursor-pointer transition-all"
           >
             🛠️ Configure in Studio
           </button>
@@ -221,7 +228,7 @@ export const MultiViewWorkspace: React.FC<Props> = ({
           <button
             type="button"
             onClick={handleAddNewRecord}
-            className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs cursor-pointer transition-colors"
+            className="m3-btn-filled !py-1.5 !px-4 !text-xs cursor-pointer"
           >
             + Add Record
           </button>
@@ -229,16 +236,16 @@ export const MultiViewWorkspace: React.FC<Props> = ({
       </header>
 
       {/* Views Navigation Toolbar */}
-      <div className="px-6 py-2.5 bg-slate-100/70 dark:bg-slate-900/40 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
-        {/* View Mode Buttons */}
-        <div className="flex items-center gap-1 max-w-full overflow-x-auto bg-white dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-800 shadow-xs">
+      <div className="px-6 py-3 bg-[var(--md-sys-color-surface)] border-b border-[var(--md-sys-color-outline-variant)]/40 flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
+        {/* View Mode Segmented Pills */}
+        <div className="flex items-center gap-1 max-w-full overflow-x-auto bg-[var(--md-sys-color-surface-container-low)] p-1 rounded-full border border-[var(--md-sys-color-outline-variant)]/40">
           <button
             type="button"
             onClick={() => setViewMode("grid")}
-            className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-md font-semibold cursor-pointer transition-colors flex items-center gap-1.5 ${
+            className={`shrink-0 whitespace-nowrap px-3.5 py-1.5 rounded-full font-medium cursor-pointer transition-colors flex items-center gap-1.5 ${
               viewMode === "grid"
-                ? "bg-blue-600 text-white shadow-xs"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                ? "m3-pill-active"
+                : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70"
             }`}
           >
             <span>▦</span>
@@ -248,10 +255,10 @@ export const MultiViewWorkspace: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setViewMode("kanban")}
-            className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-md font-semibold cursor-pointer transition-colors flex items-center gap-1.5 ${
+            className={`shrink-0 whitespace-nowrap px-3.5 py-1.5 rounded-full font-medium cursor-pointer transition-colors flex items-center gap-1.5 ${
               viewMode === "kanban"
-                ? "bg-blue-600 text-white shadow-xs"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                ? "m3-pill-active"
+                : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70"
             }`}
           >
             <span>☷</span>
@@ -261,10 +268,10 @@ export const MultiViewWorkspace: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setViewMode("calendar")}
-            className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-md font-semibold cursor-pointer transition-colors flex items-center gap-1.5 ${
+            className={`shrink-0 whitespace-nowrap px-3.5 py-1.5 rounded-full font-medium cursor-pointer transition-colors flex items-center gap-1.5 ${
               viewMode === "calendar"
-                ? "bg-blue-600 text-white shadow-xs"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                ? "m3-pill-active"
+                : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70"
             }`}
           >
             <span>📅</span>
@@ -274,10 +281,10 @@ export const MultiViewWorkspace: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setViewMode("gallery")}
-            className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-md font-semibold cursor-pointer transition-colors flex items-center gap-1.5 ${
+            className={`shrink-0 whitespace-nowrap px-3.5 py-1.5 rounded-full font-medium cursor-pointer transition-colors flex items-center gap-1.5 ${
               viewMode === "gallery"
-                ? "bg-blue-600 text-white shadow-xs"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                ? "m3-pill-active"
+                : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70"
             }`}
           >
             <span>🪟</span>
@@ -287,10 +294,10 @@ export const MultiViewWorkspace: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setViewMode("form")}
-            className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-md font-semibold cursor-pointer transition-colors flex items-center gap-1.5 ${
+            className={`shrink-0 whitespace-nowrap px-3.5 py-1.5 rounded-full font-medium cursor-pointer transition-colors flex items-center gap-1.5 ${
               viewMode === "form"
-                ? "bg-blue-600 text-white shadow-xs"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                ? "m3-pill-active"
+                : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70"
             }`}
           >
             <span>📝</span>
@@ -306,32 +313,40 @@ export const MultiViewWorkspace: React.FC<Props> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter records in view..."
-              className="w-56 px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className="w-60 px-4 py-1.5 text-xs rounded-full bg-[var(--md-sys-color-surface-container-high)] border border-transparent text-[var(--md-sys-color-on-surface)] placeholder-[var(--md-sys-color-on-surface-variant)] focus:outline-none focus:border-[var(--md-sys-color-primary)] focus:bg-[var(--md-sys-color-surface-container-lowest)] transition-colors"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery("")}
-                className="absolute right-2.5 top-1.5 text-slate-400 hover:text-slate-600"
+                className="absolute right-3 top-1.5 text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] cursor-pointer"
               >
                 ✕
               </button>
             )}
           </div>
-
-
         </div>
       </div>
 
       {canSeeActivity && showActivity && (
-        <section aria-label="App activity" className="mx-4 md:mx-6 mt-3 rounded-lg border border-slate-200 dark:border-slate-800 p-3">
+        <section
+          aria-label="App activity"
+          className="mx-4 md:mx-6 mt-4 rounded-2xl bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/50 p-4"
+        >
           <AppActivity appSlug={app.slug} fields={fields} />
         </section>
       )}
       {/* What the server said about the rows */}
-      {loading && <div className="px-4 md:px-6 py-2 text-xs text-slate-500">Loading records…</div>}
+      {loading && (
+        <div className="px-4 md:px-6 py-2 text-xs text-[var(--md-sys-color-on-surface-variant)]">
+          Loading records…
+        </div>
+      )}
       {error && (
-        <div role="alert" className="mx-4 md:mx-6 mt-3 flex items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+        <div
+          role="alert"
+          className="mx-4 md:mx-6 mt-4 flex items-center justify-between gap-3 rounded-2xl border border-[var(--md-sys-color-bad)]/30 bg-[var(--md-sys-color-bad-container)] px-4 py-2.5 text-xs text-[var(--md-sys-color-on-bad-container)]"
+        >
           <span>The records could not be loaded. {error}</span>
           <button type="button" onClick={() => void reload()} className="font-semibold underline cursor-pointer">
             Retry
@@ -340,7 +355,7 @@ export const MultiViewWorkspace: React.FC<Props> = ({
       )}
       {/* What other people changed while this view was open (real-time phase 2) */}
       {outsideChanges > 0 && (
-        <div className="mx-4 md:mx-6 mt-3">
+        <div className="mx-4 md:mx-6 mt-4">
           <Banner kind="info" label="Changes elsewhere">
             <span>{outsideChanges === 1 ? "1 record changed." : `${outsideChanges} records changed.`} </span>
             <button type="button" onClick={() => void refresh()} className="font-semibold underline cursor-pointer">
@@ -351,7 +366,10 @@ export const MultiViewWorkspace: React.FC<Props> = ({
       )}
       {liveNotice && <Toast tone="success" message={liveNotice} onClose={clearLiveNotice} />}
       {(notice || actionError) && (
-        <div role="status" className="mx-4 md:mx-6 mt-3 flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+        <div
+          role="status"
+          className="mx-4 md:mx-6 mt-4 flex items-center justify-between gap-3 rounded-2xl border border-[var(--md-sys-color-warn)]/30 bg-[var(--md-sys-color-warn-container)] px-4 py-2.5 text-xs text-[var(--md-sys-color-on-warn-container)]"
+        >
           <span>{notice || actionError}</span>
           <button type="button" onClick={() => { clearNotice(); setActionError(null); }} className="font-semibold underline cursor-pointer">
             Dismiss
@@ -360,10 +378,10 @@ export const MultiViewWorkspace: React.FC<Props> = ({
       )}
 
       {/* Main Viewport Container */}
-      <div className="flex-1 overflow-auto p-4 md:p-6">
+      <div className="flex-1 overflow-auto p-5 md:p-6">
         {/* VIEW 1: REACTIVE SPREADSHEET GRID */}
         {viewMode === "grid" && (
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col overflow-hidden">
+          <div className="bg-[var(--md-sys-color-surface-container-lowest)] rounded-2xl border border-[var(--md-sys-color-outline-variant)]/50 shadow-[var(--md-sys-elevation-1)] flex flex-col overflow-hidden">
             <DataGrid
               fields={fields}
               records={filteredRecords}
@@ -378,11 +396,11 @@ export const MultiViewWorkspace: React.FC<Props> = ({
             />
 
             {/* Quick Add Row */}
-            <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50">
+            <div className="px-4 py-3 border-t border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container-low)]/60">
               <button
                 type="button"
                 onClick={handleAddNewRecord}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer"
+                className="m3-btn-text !py-1 !px-3 !text-xs cursor-pointer"
               >
                 <span>+ Click to add a new record</span>
               </button>
@@ -401,46 +419,50 @@ export const MultiViewWorkspace: React.FC<Props> = ({
               return (
                 <div
                   key={statusCol}
-                  className="w-72 shrink-0 bg-slate-100 dark:bg-slate-900/80 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col max-h-[75vh]"
+                  className="w-76 shrink-0 bg-[var(--md-sys-color-surface-container-low)] rounded-2xl border border-[var(--md-sys-color-outline-variant)]/40 flex flex-col max-h-[75vh]"
                 >
                   {/* Column Header */}
-                  <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                  <div className="px-4 py-3 border-b border-[var(--md-sys-color-outline-variant)]/40 flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <span className="font-bold text-xs text-slate-900 dark:text-white">
+                      <span className="font-semibold text-xs text-[var(--md-sys-color-on-surface)]">
                         {statusCol}
                       </span>
-                      <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[var(--md-sys-color-surface-container-highest)] text-[var(--md-sys-color-on-surface-variant)] font-semibold">
                         {colRecords.length}
                       </span>
                     </div>
                   </div>
 
                   {/* Cards List */}
-                  <div className="p-2 space-y-2 overflow-y-auto flex-1">
+                  <div className="p-2.5 space-y-2.5 overflow-y-auto flex-1">
                     {colRecords.map((r) => (
                       <div
                         key={r.id}
                         data-updated={updatedByOthers.has(r.id) ? "true" : undefined}
-                        className={`bg-white dark:bg-slate-800 border rounded-lg p-3 shadow-xs space-y-2 hover:border-blue-400 transition-all cursor-pointer ${updatedByOthers.has(r.id) ? "border-amber-400" : "border-slate-200 dark:border-slate-700/60"}`}
+                        className={`bg-[var(--md-sys-color-surface-container-lowest)] border rounded-2xl p-3.5 space-y-2.5 hover:border-[var(--md-sys-color-primary)]/60 hover:shadow-[var(--md-sys-elevation-1)] transition-all cursor-pointer ${
+                          updatedByOthers.has(r.id)
+                            ? "border-[var(--md-sys-color-warn)]"
+                            : "border-[var(--md-sys-color-outline-variant)]/50"
+                        }`}
                       >
                         {updatedByOthers.has(r.id) && <span className="sr-only">Updated by someone else</span>}
                         <div className="flex items-center justify-between">
-                          <span className="font-mono text-[10px] text-slate-400">{r.id}</span>
-                          <span className="font-mono text-[10px] text-slate-400">
+                          <span className="font-mono text-[10px] text-[var(--md-sys-color-on-surface-variant)]">{r.id}</span>
+                          <span className="font-mono text-[10px] text-[var(--md-sys-color-on-surface-variant)]">
                             {String(r.submission_date || "")}
                           </span>
                         </div>
 
-                        <div className="font-bold text-xs text-slate-900 dark:text-white">
+                        <div className="font-semibold text-xs text-[var(--md-sys-color-on-surface)]">
                           {String(r[fields[0]?.name] || "Untitled Record")}
                         </div>
 
                         {/* Additional fields */}
-                        <div className="space-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        <div className="space-y-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
                           {fields.slice(1, 3).map((f) => (
-                            <div key={f.name} className="flex justify-between items-center">
-                              <span className="text-slate-400">{f.label}:</span>
-                              <span className="font-medium text-slate-700 dark:text-slate-300 truncate max-w-[140px]">
+                            <div key={f.name} className="flex justify-between items-center gap-2">
+                              <span className="text-[var(--md-sys-color-on-surface-variant)]">{f.label}:</span>
+                              <span className="font-medium text-[var(--md-sys-color-on-surface)] truncate max-w-[140px]">
                                 {String(r[f.name] ?? "—")}
                               </span>
                             </div>
@@ -448,8 +470,8 @@ export const MultiViewWorkspace: React.FC<Props> = ({
                         </div>
 
                         {/* Move stage selector */}
-                        <div className="pt-2 border-t border-slate-100 dark:border-slate-700/60 flex items-center justify-between text-[10px]">
-                          <span className="text-slate-400">Move:</span>
+                        <div className="pt-2 border-t border-[var(--md-sys-color-outline-variant)]/30 flex items-center justify-between text-[10px]">
+                          <span className="text-[var(--md-sys-color-on-surface-variant)]">Move:</span>
                           <div className="flex gap-1">
                             {kanbanStatuses
                               .filter((s) => s !== statusCol)
@@ -462,7 +484,7 @@ export const MultiViewWorkspace: React.FC<Props> = ({
                                     e.stopPropagation();
                                     handleUpdateCell(r.id, "status", targetStatus);
                                   }}
-                                  className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 hover:bg-blue-100 dark:hover:bg-blue-900 hover:text-blue-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                                  className="px-2 py-0.5 rounded-full bg-[var(--md-sys-color-surface-container-low)] hover:bg-[var(--md-sys-color-primary-container)] hover:text-[var(--md-sys-color-on-primary-container)] text-[var(--md-sys-color-on-surface-variant)] font-medium cursor-pointer transition-colors"
                                 >
                                   → {targetStatus}
                                 </button>
@@ -473,7 +495,7 @@ export const MultiViewWorkspace: React.FC<Props> = ({
                     ))}
 
                     {colRecords.length === 0 && (
-                      <div className="p-4 text-center text-slate-400 text-xs border border-dashed border-slate-200 dark:border-slate-800 rounded-lg">
+                      <div className="p-4 text-center text-[var(--md-sys-color-on-surface-variant)] text-xs border border-dashed border-[var(--md-sys-color-outline-variant)]/60 rounded-xl">
                         No records in this stage
                       </div>
                     )}
@@ -486,12 +508,12 @@ export const MultiViewWorkspace: React.FC<Props> = ({
 
         {/* VIEW 3: CALENDAR VIEW */}
         {viewMode === "calendar" && (
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-4">
+          <div className="bg-[var(--md-sys-color-surface-container-lowest)] rounded-2xl border border-[var(--md-sys-color-outline-variant)]/50 p-6 shadow-[var(--md-sys-elevation-1)] space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+              <h3 className="font-semibold text-sm text-[var(--md-sys-color-on-surface)]">
                 October 2026 Scheduled Events &amp; Submissions
               </h3>
-              <span className="text-xs text-slate-500 font-mono">Sovereign Date Lattice</span>
+              <span className="text-xs text-[var(--md-sys-color-on-surface-variant)] font-mono">Sovereign Date Lattice</span>
             </div>
 
             {/* Calendar Grid (October 2026) */}
@@ -499,7 +521,7 @@ export const MultiViewWorkspace: React.FC<Props> = ({
               {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day) => (
                 <div
                   key={day}
-                  className="text-center font-bold text-xs text-slate-400 py-1 border-b border-slate-200 dark:border-slate-800"
+                  className="text-center font-semibold text-xs text-[var(--md-sys-color-on-surface-variant)] py-1.5 border-b border-[var(--md-sys-color-outline-variant)]/40"
                 >
                   {day}
                 </div>
@@ -512,7 +534,7 @@ export const MultiViewWorkspace: React.FC<Props> = ({
                     return (
                       <div
                         key={`empty-${idx}`}
-                        className="min-h-[90px] p-2 bg-slate-50/40 dark:bg-slate-950/40 rounded-lg border border-transparent"
+                        className="min-h-[90px] p-2 bg-[var(--md-sys-color-surface-container-low)]/40 rounded-xl border border-transparent"
                       />
                     );
                   }
@@ -525,14 +547,14 @@ export const MultiViewWorkspace: React.FC<Props> = ({
                   return (
                     <div
                       key={`day-${dayNum}`}
-                      className="min-h-[90px] p-2 bg-slate-50/70 dark:bg-slate-800/30 rounded-lg border border-slate-200 dark:border-slate-800 flex flex-col justify-between"
+                      className="min-h-[90px] p-2.5 bg-[var(--md-sys-color-surface-container-low)]/60 rounded-xl border border-[var(--md-sys-color-outline-variant)]/40 flex flex-col justify-between"
                     >
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold text-slate-700 dark:text-slate-300">
+                        <span className="font-semibold text-[var(--md-sys-color-on-surface)]">
                           {dayNum}
                         </span>
                         {dayRecords.length > 0 && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--md-sys-color-primary)]" />
                         )}
                       </div>
 
@@ -541,7 +563,9 @@ export const MultiViewWorkspace: React.FC<Props> = ({
                           <div
                             key={r.id}
                             data-updated={updatedByOthers.has(r.id) ? "true" : undefined}
-                            className={`p-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 text-[10px] font-semibold truncate ${updatedByOthers.has(r.id) ? "ring-2 ring-amber-400" : ""}`}
+                            className={`px-2 py-0.5 rounded-full bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] text-[10px] font-semibold truncate ${
+                              updatedByOthers.has(r.id) ? "ring-2 ring-[var(--md-sys-color-warn)]" : ""
+                            }`}
                             title={String(r[fields[0]?.name] || r.id)}
                           >
                             {updatedByOthers.has(r.id) && <span className="sr-only">Updated by someone else</span>}
@@ -564,31 +588,35 @@ export const MultiViewWorkspace: React.FC<Props> = ({
               <div
                 key={r.id}
                 data-updated={updatedByOthers.has(r.id) ? "true" : undefined}
-                className={`bg-white dark:bg-slate-900 rounded-xl border p-5 shadow-xs space-y-3 hover:border-blue-400 transition-all ${updatedByOthers.has(r.id) ? "border-amber-400" : "border-slate-200 dark:border-slate-800"}`}
+                className={`bg-[var(--md-sys-color-surface-container-lowest)] rounded-2xl border p-5 shadow-[var(--md-sys-elevation-1)] space-y-3 hover:border-[var(--md-sys-color-primary)]/60 transition-all ${
+                  updatedByOthers.has(r.id)
+                    ? "border-[var(--md-sys-color-warn)]"
+                    : "border-[var(--md-sys-color-outline-variant)]/50"
+                }`}
               >
                 {updatedByOthers.has(r.id) && <span className="sr-only">Updated by someone else</span>}
                 <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs font-semibold text-slate-400">{r.id}</span>
+                  <span className="font-mono text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]">{r.id}</span>
                   <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
                       r.status === "Approved"
-                        ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
-                        : "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800"
+                        ? "bg-[var(--md-sys-color-ok-container)] text-[var(--md-sys-color-on-ok-container)]"
+                        : "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]"
                     }`}
                   >
                     {String(r.status || "Draft")}
                   </span>
                 </div>
 
-                <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+                <h3 className="font-semibold text-sm text-[var(--md-sys-color-on-surface)]">
                   {String(r[fields[0]?.name] || "Untitled Record")}
                 </h3>
 
-                <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="space-y-1.5 text-xs text-[var(--md-sys-color-on-surface-variant)] pt-2.5 border-t border-[var(--md-sys-color-outline-variant)]/30">
                   {fields.slice(1).map((f) => (
-                    <div key={f.name} className="flex justify-between items-center text-xs">
-                      <span className="text-slate-400">{f.label}:</span>
-                      <span className="font-medium text-slate-800 dark:text-slate-200 truncate max-w-[160px]">
+                    <div key={f.name} className="flex justify-between items-center text-xs gap-2">
+                      <span className="text-[var(--md-sys-color-on-surface-variant)]">{f.label}:</span>
+                      <span className="font-medium text-[var(--md-sys-color-on-surface)] truncate max-w-[160px]">
                         {String(r[f.name] ?? "—")}
                       </span>
                     </div>

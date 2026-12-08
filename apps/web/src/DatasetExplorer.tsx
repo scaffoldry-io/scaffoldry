@@ -84,48 +84,62 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
   const filteredDatasets = datasets.filter((ds) => filterDept === "all" || ds.department.toLowerCase().includes(filterDept.toLowerCase()));
 
   if (load.state === "loading") {
-    return <div className="flex-1 p-6 text-sm text-slate-500 dark:text-slate-400">Loading datasets…</div>;
+    return (
+      <div className="flex-1 p-6 text-sm text-[var(--md-sys-color-on-surface-variant)] bg-[var(--md-sys-color-surface)]">
+        Loading datasets…
+      </div>
+    );
   }
   if (load.state === "error") {
     return (
-      <div className="flex-1 p-6 text-sm" role="alert">
-        <p className="text-rose-700 dark:text-rose-300">The datasets did not load. {load.message}</p>
-        <button
-          onClick={() => setReloads((n) => n + 1)}
-          className="mt-3 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white"
-        >
-          Retry
-        </button>
+      <div className="flex-1 p-6 text-sm bg-[var(--md-sys-color-surface)]" role="alert">
+        <div className="max-w-lg rounded-2xl bg-[var(--md-sys-color-bad-container)] text-[var(--md-sys-color-on-bad-container)] p-5 space-y-3">
+          <p className="font-medium">The datasets did not load. {load.message}</p>
+          <button
+            onClick={() => setReloads((n) => n + 1)}
+            className="m3-btn-filled !py-1.5 !px-4 !text-xs cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
       </div>
     );
   }
   if (!selectedDataset && asked === "") {
-    return <div className="flex-1 p-6 text-sm text-slate-500 dark:text-slate-400">No datasets are published yet.</div>;
+    return (
+      <div className="flex-1 p-6 text-sm text-[var(--md-sys-color-on-surface-variant)] bg-[var(--md-sys-color-surface)]">
+        No datasets are published yet.
+      </div>
+    );
   }
 
-  const chip = "px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center gap-1.5 border border-slate-200 dark:border-slate-700";
+  const departments = [...new Set(datasets.map((d) => d.department))].sort();
+  const chip =
+    "px-3 py-1.5 rounded-full bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface)] flex items-center gap-1.5 border border-[var(--md-sys-color-outline-variant)]/40 text-xs";
   const tabClass = (on: boolean) =>
-    `pb-2.5 px-3 text-xs font-semibold border-b-2 transition-colors ${
+    `px-4 py-1.5 rounded-full text-xs font-medium cursor-pointer transition-colors ${
       on
-        ? "border-blue-600 text-blue-600 dark:text-blue-400 dark:border-blue-400"
-        : "border-transparent text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+        ? "m3-pill-active"
+        : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70"
     }`;
   const canUse = !!onUseInApp && !!selectedDataset && selectedDataset.kind !== "table";
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-slate-50 dark:bg-[#0b0f19] text-slate-800 dark:text-slate-100">
-      {/* Top Banner and Navigation Bar */}
-      <div className="bg-white dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800 px-6 py-5">
+    <div className="flex-1 flex flex-col min-h-0 bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-on-surface)]">
+      {/* Top Banner and Search-First Header */}
+      <div className="bg-[var(--md-sys-color-surface-container-lowest)] border-b border-[var(--md-sys-color-outline-variant)]/50 px-6 py-5">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xl">🗄️</span>
-              <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">Institutional Data Catalog</h1>
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-300">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <span className="text-xl" aria-hidden="true">🗄️</span>
+              <h1 className="text-xl font-semibold text-[var(--md-sys-color-on-surface)] tracking-tight">
+                Institutional Data Catalog
+              </h1>
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]">
                 Data Layer
               </span>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-2xl">
+            <p className="text-xs text-[var(--md-sys-color-on-surface-variant)] mt-1.5 max-w-2xl leading-relaxed">
               Find what data exists, see its fields, owner and a made-up sample, and never a real value. You see the datasets you may discover.
             </p>
           </div>
@@ -134,7 +148,7 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
             {canUse && selectedDataset && (
               <button
                 onClick={() => onUseInApp?.(asPublished(selectedDataset))}
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition-colors"
+                className="m3-btn-tonal !py-1.5 !px-4 !text-xs cursor-pointer"
               >
                 <span>➕</span>
                 <span>Use in New Application</span>
@@ -143,49 +157,84 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
           </div>
         </div>
 
-        {/* Filters and Search Bar */}
-        <div className="mt-4 flex flex-wrap items-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800/80">
-          <div className="relative flex-1 min-w-[240px] max-w-md">
-            <span className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400 text-xs">🔍</span>
+        {/* Prominent M3 Pill Search Bar & Facet Filter Controls */}
+        <div className="mt-4 flex flex-wrap items-center gap-3 pt-4 border-t border-[var(--md-sys-color-outline-variant)]/40">
+          <div className="relative flex-1 min-w-[260px] max-w-xl">
+            <span className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-[var(--md-sys-color-on-surface-variant)] text-xs">
+              🔍
+            </span>
             <input
               type="search"
               aria-label="Search the catalog"
               placeholder="Search by words, function, unit, category or field name..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full pl-10 pr-4 py-2 text-xs bg-[var(--md-sys-color-surface-container-high)] border border-transparent rounded-full text-[var(--md-sys-color-on-surface)] placeholder-[var(--md-sys-color-on-surface-variant)] focus:outline-none focus:border-[var(--md-sys-color-primary)] focus:bg-[var(--md-sys-color-surface-container-lowest)] transition-colors"
             />
           </div>
 
           <div className="flex items-center gap-2 text-xs">
-            <span className="text-slate-500 dark:text-slate-400 font-medium">Department:</span>
+            <span className="text-[var(--md-sys-color-on-surface-variant)] font-medium">Department:</span>
             <select
               aria-label="Department"
               value={filterDept}
               onChange={(e) => setFilterDept(e.target.value)}
-              className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="px-3.5 py-2 bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/60 rounded-full text-[var(--md-sys-color-on-surface)] text-xs focus:outline-none focus:border-[var(--md-sys-color-primary)] cursor-pointer"
             >
               <option value="all">All Departments</option>
-              {[...new Set(datasets.map((d) => d.department))].sort().map((dept) => (
+              {departments.map((dept) => (
                 <option key={dept} value={dept}>
                   {dept}
                 </option>
               ))}
             </select>
           </div>
-          <span role="status" aria-live="polite" className="text-[11px] text-slate-500 dark:text-slate-400">
+          <span role="status" aria-live="polite" className="text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
             {searching ? "Searching…" : asked ? `${total} ${total === 1 ? "dataset matches" : "datasets match"}` : ""}
           </span>
         </div>
+
+        {/* Tonal Department Facet Chips */}
+        {departments.length > 1 && (
+          <div className="mt-3 flex flex-wrap items-center gap-1.5" aria-label="Department filter chips">
+            <button
+              type="button"
+              onClick={() => setFilterDept("all")}
+              className={`px-3 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-colors ${
+                filterDept === "all"
+                  ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                  : "bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]"
+              }`}
+            >
+              All
+            </button>
+            {departments.map((dept) => (
+              <button
+                key={dept}
+                type="button"
+                onClick={() => setFilterDept(filterDept === dept ? "all" : dept)}
+                className={`px-3 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-colors ${
+                  filterDept === dept
+                    ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                    : "bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]"
+                }`}
+              >
+                {dept}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
         {/* Sidebar Dataset Directory */}
-        <div className="w-full md:w-80 lg:w-96 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex flex-col min-h-0 overflow-y-auto">
-          <div className="p-3 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center justify-between">
+        <div className="w-full md:w-84 lg:w-96 border-r border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container-low)] flex flex-col min-h-0 overflow-y-auto">
+          <div className="px-4 py-3 border-b border-[var(--md-sys-color-outline-variant)]/40 text-[11px] font-semibold uppercase tracking-wider text-[var(--md-sys-color-on-surface-variant)] flex items-center justify-between">
             <span>Catalog ({filteredDatasets.length})</span>
-            <span className="text-blue-600 dark:text-blue-400 font-normal lowercase">{truncated ? `first ${datasets.length} of ${total}` : "authoritative"}</span>
+            <span className="text-[var(--md-sys-color-primary)] font-medium lowercase">
+              {truncated ? `first ${datasets.length} of ${total}` : "authoritative"}
+            </span>
           </div>
 
           {filteredDatasets.length === 0 && (
@@ -194,40 +243,49 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
             </div>
           )}
 
-          <div className="divide-y divide-slate-100 dark:divide-slate-800/60">
+          <div className="p-3 space-y-2.5">
             {filteredDatasets.map((ds) => {
               const isSelected = !!selectedDataset && ds.id === selectedDataset.id;
 
               return (
                 <button
                   key={ds.id}
+                  type="button"
                   onClick={() => setSelectedDatasetId(ds.id)}
-                  className={`w-full text-left p-4 transition-colors flex flex-col gap-1.5 ${
+                  className={`w-full text-left p-4 rounded-2xl transition-all flex flex-col gap-2 cursor-pointer border ${
                     isSelected
-                      ? "bg-blue-50/70 dark:bg-blue-950/30 border-l-4 border-blue-600 dark:border-blue-500"
-                      : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                      ? "bg-[var(--md-sys-color-primary-container)]/50 border-[var(--md-sys-color-primary)]/40 shadow-[var(--md-sys-elevation-1)]"
+                      : "bg-[var(--md-sys-color-surface-container-lowest)] border-[var(--md-sys-color-outline-variant)]/40 hover:border-[var(--md-sys-color-outline-variant)] hover:shadow-[var(--md-sys-elevation-1)]"
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <h3 className={`text-xs font-bold leading-tight ${isSelected ? "text-blue-700 dark:text-blue-400" : "text-slate-900 dark:text-white"}`}>
+                    <h3
+                      className={`text-xs font-semibold leading-snug ${
+                        isSelected
+                          ? "text-[var(--md-sys-color-on-primary-container)]"
+                          : "text-[var(--md-sys-color-on-surface)]"
+                      }`}
+                    >
                       {ds.name}
                     </h3>
                     <span
-                      className={`text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0 ${
+                      className={`text-[10px] px-2 py-0.5 rounded-full font-medium shrink-0 ${
                         ds.sensitivity_level.includes("FERPA")
-                          ? "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                          ? "bg-[var(--md-sys-color-bad-container)] text-[var(--md-sys-color-on-bad-container)]"
                           : ds.sensitivity_level === "Public"
-                          ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                          : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                          ? "bg-[var(--md-sys-color-ok-container)] text-[var(--md-sys-color-on-ok-container)]"
+                          : "bg-[var(--md-sys-color-warn-container)] text-[var(--md-sys-color-on-warn-container)]"
                       }`}
                     >
                       {ds.sensitivity_level}
                     </span>
                   </div>
 
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">{ds.description}</p>
+                  <p className="text-[11px] text-[var(--md-sys-color-on-surface-variant)] line-clamp-2 leading-relaxed">
+                    {ds.description}
+                  </p>
 
-                  <div className="flex items-center gap-3 text-[10px] text-slate-400 dark:text-slate-500 pt-1">
+                  <div className="flex items-center gap-3 text-[11px] text-[var(--md-sys-color-on-surface-variant)] pt-0.5">
                     <span>🏛️ {ds.department}</span>
                     <span>📊 {rowsText(ds)}</span>
                   </div>
@@ -238,37 +296,43 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
         </div>
 
         {/* Dataset Detail Pane */}
-        <div className="flex-1 flex flex-col min-h-0 bg-slate-50 dark:bg-[#0b0f19] overflow-y-auto">
+        <div className="flex-1 flex flex-col min-h-0 bg-[var(--md-sys-color-surface)] overflow-y-auto">
           {!selectedDataset ? (
             <div className="p-6">
               <EmptyState title="Nothing to show" description="No dataset matches these words." />
             </div>
           ) : (
-            <>
-              <div className="p-6 bg-white dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="p-6 space-y-5">
+              {/* Calm Detail Header Card */}
+              <div className="p-6 rounded-2xl bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/50 shadow-[var(--md-sys-elevation-1)]">
+                <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
                   <div>
-                    <div className="flex items-center gap-3">
-                      <h2 className="text-lg font-bold text-slate-900 dark:text-white">{selectedDataset.name}</h2>
-                      <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <h2 className="text-lg font-semibold text-[var(--md-sys-color-on-surface)] tracking-tight">
+                        {selectedDataset.name}
+                      </h2>
+                      <span className="font-mono text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] border border-[var(--md-sys-color-outline-variant)]/40">
                         dataset:{selectedDataset.dataset_id ?? selectedDataset.id}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 max-w-3xl">{selectedDataset.description}</p>
+                    <p className="text-xs text-[var(--md-sys-color-on-surface-variant)] mt-1.5 max-w-3xl leading-relaxed">
+                      {selectedDataset.description}
+                    </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
                     <button
                       type="button"
                       onClick={() => setRequesting(true)}
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition-colors"
+                      className="m3-btn-filled !py-2 !px-4 !text-xs cursor-pointer"
                     >
                       Request access
                     </button>
                     {canUse && (
                       <button
+                        type="button"
                         onClick={() => onUseInApp?.(asPublished(selectedDataset))}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition-colors flex items-center gap-1.5"
+                        className="m3-btn-tonal !py-2 !px-4 !text-xs cursor-pointer"
                       >
                         <span>🔗</span>
                         <span>Link in Application</span>
@@ -277,23 +341,23 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
                   </div>
                 </div>
 
-                {/* Badges and Governance Metadata */}
-                <div className="mt-4 flex flex-wrap items-center gap-3 text-xs">
+                {/* Plain-Language Metadata Pills */}
+                <div className="mt-5 flex flex-wrap items-center gap-2">
                   <div className={chip}>
-                    <span className="text-slate-400">Authority:</span>
+                    <span className="text-[var(--md-sys-color-on-surface-variant)]">Authority:</span>
                     <span className="font-medium">{selectedDataset.department}</span>
                   </div>
 
                   {selectedDataset.unit && (
                     <div className={chip} data-testid="catalog-unit">
-                      <span className="text-slate-400">Unit:</span>
+                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Unit:</span>
                       <span className="font-medium">{selectedDataset.unit.name}</span>
                     </div>
                   )}
 
                   {selectedDataset.steward !== undefined && (
                     <div className={chip} data-testid="catalog-steward">
-                      <span className="text-slate-400">Steward:</span>
+                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Steward:</span>
                       <span className="font-medium">
                         {selectedDataset.steward ? selectedDataset.steward.position ?? selectedDataset.steward.position_key : "No steward position set"}
                       </span>
@@ -301,20 +365,22 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
                   )}
 
                   <div className={chip}>
-                    <span className="text-slate-400">Size:</span>
-                    <span className="font-bold text-slate-900 dark:text-white font-mono">{selectedDataset.size?.label ?? rowsText(selectedDataset)}</span>
+                    <span className="text-[var(--md-sys-color-on-surface-variant)]">Size:</span>
+                    <span className="font-semibold text-[var(--md-sys-color-on-surface)] font-mono">
+                      {selectedDataset.size?.label ?? rowsText(selectedDataset)}
+                    </span>
                   </div>
 
                   {selectedDataset.freshness && (
                     <div className={chip}>
-                      <span className="text-slate-400">Latest data:</span>
+                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Latest data:</span>
                       <span className="font-medium">{selectedDataset.freshness}</span>
                     </div>
                   )}
 
                   {selectedDataset.used_by_apps !== undefined && (
                     <div className={chip}>
-                      <span className="text-slate-400">Used by:</span>
+                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Used by:</span>
                       <span className="font-medium">
                         {selectedDataset.used_by_apps} {selectedDataset.used_by_apps === 1 ? "app" : "apps"}
                       </span>
@@ -322,52 +388,56 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
                   )}
 
                   {selectedDataset.herm_capability_id && (
-                    <div className="px-2.5 py-1 rounded bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 flex items-center gap-1 font-mono text-[11px]">
+                    <div className="px-3 py-1.5 rounded-full bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)] flex items-center gap-1 font-mono text-[11px] font-medium">
                       <span>HERM:</span>
                       <span>{selectedDataset.herm_capability_id}</span>
                     </div>
                   )}
 
-                  <div className={`${chip} text-[11px]`}>
-                    <span className="text-slate-400">Security Gate:</span>
-                    <span className="font-medium text-emerald-600 dark:text-emerald-400">Cedar ABAC Enforced</span>
+                  <div className={chip}>
+                    <span className="text-[var(--md-sys-color-on-surface-variant)]">Security Gate:</span>
+                    <span className="font-medium text-[var(--md-sys-color-ok)]">Cedar ABAC Enforced</span>
                   </div>
                 </div>
 
                 {selectedDataset.categories && selectedDataset.categories.length > 0 && (
-                  <div className="mt-3 flex flex-wrap items-center gap-2" data-testid="catalog-categories">
-                    <span className="text-[11px] text-slate-400">Categories:</span>
+                  <div className="mt-3.5 flex flex-wrap items-center gap-2" data-testid="catalog-categories">
+                    <span className="text-[11px] text-[var(--md-sys-color-on-surface-variant)]">Categories:</span>
                     {selectedDataset.categories.map((c) => (
                       <StatusBadge key={c.id} tone="info" text={c.name} />
                     ))}
                   </div>
                 )}
 
-                {/* Sub-tabs */}
-                <div className="flex gap-2 mt-5 border-b border-slate-200 dark:border-slate-800 -mb-6">
-                  <button onClick={() => setActiveTab("records")} className={tabClass(activeTab === "records")}>
-                    Records ({selectedDataset.record_count ?? selectedDataset.size?.label ?? "size not shown"})
-                  </button>
-                  <button onClick={() => setActiveTab("schema")} className={tabClass(activeTab === "schema")}>
-                    Schema & Standard CEDS Elements ({selectedDataset.fields.length})
-                  </button>
-                  {selectedDataset.sample && (
-                    <button onClick={() => setActiveTab("sample")} className={tabClass(activeTab === "sample")}>
-                      Sample
+                {/* M3 Pill Tabs */}
+                <div className="mt-5 pt-4 border-t border-[var(--md-sys-color-outline-variant)]/40">
+                  <div className="inline-flex flex-wrap items-center gap-1 rounded-full bg-[var(--md-sys-color-surface-container-low)] p-1 border border-[var(--md-sys-color-outline-variant)]/40">
+                    <button type="button" onClick={() => setActiveTab("records")} className={tabClass(activeTab === "records")}>
+                      Records ({selectedDataset.record_count ?? selectedDataset.size?.label ?? "size not shown"})
                     </button>
-                  )}
+                    <button type="button" onClick={() => setActiveTab("schema")} className={tabClass(activeTab === "schema")}>
+                      Schema & Standard CEDS Elements ({selectedDataset.fields.length})
+                    </button>
+                    {selectedDataset.sample && (
+                      <button type="button" onClick={() => setActiveTab("sample")} className={tabClass(activeTab === "sample")}>
+                        Sample
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
               {/* Sub-tab Content Panels */}
-              <div className="p-6">
+              <div>
                 {activeTab === "records" && (
                   <div
                     data-testid="dataset-records-note"
-                    className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm p-5 space-y-2"
+                    className="bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/50 rounded-2xl shadow-[var(--md-sys-elevation-1)] p-6 space-y-2"
                   >
-                    <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">{rowsText(selectedDataset)}, read-only</h4>
-                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                    <h4 className="text-sm font-semibold text-[var(--md-sys-color-on-surface)]">
+                      {rowsText(selectedDataset)}, read-only
+                    </h4>
+                    <p className="text-xs text-[var(--md-sys-color-on-surface-variant)] leading-relaxed">
                       The catalog shows what a dataset holds, never its rows. A dataset is a copy of another system&apos;s data. Its
                       rows are read through its own app, under that app&apos;s access rules, and only its sync changes them.
                     </p>
@@ -375,32 +445,34 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
                 )}
 
                 {activeTab === "schema" && (
-                  <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm">
-                    <div className="px-4 py-3 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-                      <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">Formal Schema Fields & Standard Governance Elements</h4>
+                  <div className="bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/50 rounded-2xl overflow-hidden shadow-[var(--md-sys-elevation-1)]">
+                    <div className="px-5 py-3.5 bg-[var(--md-sys-color-surface-container-low)] border-b border-[var(--md-sys-color-outline-variant)]/40">
+                      <h4 className="text-xs font-semibold text-[var(--md-sys-color-on-surface)]">
+                        Formal Schema Fields & Standard Governance Elements
+                      </h4>
                     </div>
-                    <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    <div className="divide-y divide-[var(--md-sys-color-outline-variant)]/40">
                       {selectedDataset.fields.map((f, i) =>
                         f.restricted ? (
-                          <div key={`restricted-${i}`} className="p-4 text-xs text-slate-500 dark:text-slate-400 italic">
+                          <div key={`restricted-${i}`} className="px-5 py-4 text-xs text-[var(--md-sys-color-on-surface-variant)] italic">
                             🔒 {f.label}
                           </div>
                         ) : (
-                          <div key={f.name ?? i} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+                          <div key={f.name ?? i} className="px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
                             <div>
-                              <div className="flex items-center gap-2">
-                                <span className="font-bold text-slate-900 dark:text-white">{f.label}</span>
-                                <span className="font-mono text-[11px] text-slate-400">({f.name})</span>
-                                <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-semibold text-[var(--md-sys-color-on-surface)]">{f.label}</span>
+                                <span className="font-mono text-[11px] text-[var(--md-sys-color-on-surface-variant)]">({f.name})</span>
+                                <span className="px-2 py-0.5 rounded-full text-[10px] bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] font-mono">
                                   {f.field_type}
                                 </span>
                                 {f.required && (
-                                  <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] bg-[var(--md-sys-color-warn-container)] text-[var(--md-sys-color-on-warn-container)] font-medium">
                                     Required
                                   </span>
                                 )}
                                 {f.ferpa_sensitive && (
-                                  <span className="px-1.5 py-0.5 rounded text-[10px] bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 font-semibold">
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] bg-[var(--md-sys-color-bad-container)] text-[var(--md-sys-color-on-bad-container)] font-semibold">
                                     🔒 FERPA Sensitive
                                   </span>
                                 )}
@@ -409,11 +481,11 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
 
                             <div className="flex items-center gap-2">
                               {f.ceds_code ? (
-                                <span className="px-2 py-1 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-mono text-[11px] border border-blue-200 dark:border-blue-800">
+                                <span className="px-2.5 py-1 rounded-full bg-[var(--md-sys-color-info-container)] text-[var(--md-sys-color-on-info-container)] font-mono text-[11px] font-medium">
                                   CEDS v11: {f.ceds_code}
                                 </span>
                               ) : (
-                                <span className="text-slate-400 text-[11px]">Unmapped custom attribute</span>
+                                <span className="text-[var(--md-sys-color-on-surface-variant)] text-[11px]">Unmapped custom attribute</span>
                               )}
                             </div>
                           </div>
@@ -426,14 +498,14 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
                 {activeTab === "sample" && selectedDataset.sample && (
                   <div className="space-y-3" data-testid="catalog-sample">
                     <Banner kind="info">{selectedDataset.sample.note}</Banner>
-                    <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto shadow-sm">
+                    <div className="bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/50 rounded-2xl overflow-x-auto shadow-[var(--md-sys-elevation-1)]">
                       <table className="min-w-full text-xs">
                         <thead>
-                          <tr className="bg-slate-50 dark:bg-slate-900 text-left text-slate-500 dark:text-slate-400">
+                          <tr className="bg-[var(--md-sys-color-surface-container-low)] text-left text-[var(--md-sys-color-on-surface-variant)] border-b border-[var(--md-sys-color-outline-variant)]/40">
                             {selectedDataset.fields
                               .filter((f) => !f.restricted)
                               .map((f) => (
-                                <th key={f.name} className="px-3 py-2 font-semibold">
+                                <th key={f.name} className="px-4 py-3 font-semibold">
                                   {f.label}
                                 </th>
                               ))}
@@ -441,11 +513,11 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
                         </thead>
                         <tbody>
                           {selectedDataset.sample.rows.map((row, i) => (
-                            <tr key={i} className="border-t border-slate-100 dark:border-slate-800">
+                            <tr key={i} className="border-t border-[var(--md-sys-color-outline-variant)]/30 hover:bg-[var(--md-sys-state-hover)] transition-colors">
                               {selectedDataset.fields
                                 .filter((f) => !f.restricted)
                                 .map((f) => (
-                                  <td key={f.name} className="px-3 py-2 font-mono text-slate-700 dark:text-slate-300">
+                                  <td key={f.name} className="px-4 py-2.5 font-mono text-[var(--md-sys-color-on-surface)]">
                                     {String(row[f.name ?? ""] ?? "")}
                                   </td>
                                 ))}
@@ -458,7 +530,7 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
                 )}
               </div>
               {requesting && <RequestAccessDrawer key={selectedDataset.id} dataset={selectedDataset} open onClose={() => setRequesting(false)} />}
-            </>
+            </div>
           )}
         </div>
       </div>
