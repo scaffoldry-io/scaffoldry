@@ -63,8 +63,19 @@ export type DataGridProps = {
   groupHeader?: (recordId: string) => React.ReactNode;
   /** `batchId` is the same for every cell one gesture writes, so the server can undo the gesture as one. */
   onPatch: (recordId: string, fieldName: string, value: unknown, batchId?: string) => void;
+  /** Row-coalesced batch patch callback used for drag-fill, bulk edit, clear, and multi-cell paste. */
+  onBatchPatch?: (
+    patches: Array<{ recordId: string; changes: Record<string, unknown> }>,
+    batchId: string
+  ) => Promise<void> | void;
+  /** Creates a new record inline from the grid footer draft row or overflow paste rows. */
+  onInlineCreateRow?: (data: Record<string, unknown>) => Promise<void> | void;
+  /** Opens a linked record when a user clicks a Link or Relation chip. */
+  onOpenLinkedRecord?: (targetTableId: string, recordId: string, targetAppSlug?: string) => void;
+  /** Triggers column filtering from the column header context menu. */
+  onHeaderFilter?: (fieldName: string) => void;
   /** Asks the server to undo a batch. Resolves with the batch that the undo wrote, which undoes the undo. */
-  onUndoBatch?: (batchId: string) => Promise<{ batch_id: string }>;
+  onUndoBatch?: (batchId: string) => Promise<{ batch_id: string } | void>;
   /** Names the table in the words that say what was undone. */
   tableName?: string;
   /** Rows someone else just changed (real-time phase 2). They are marked for a moment. */
@@ -118,6 +129,99 @@ const READ_ONLY_TYPES = new Set<FieldType>([
 /** A link column the grid can search: it needs the app and the target table. */
 function isLinkCell(field: FieldSpec): boolean {
   return field.field_type === "Link" && !!field.link_target_table;
+}
+
+/** Cap on new records appended from a single overflow clipboard paste. */
+const MAX_PASTE_OVERFLOW_ROWS = 100;
+
+/** Parses RFC 4180 CSV text into cell rows, respecting quoted fields and escaped quotes. */
+function parseCsvGrid(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell);
+  rows.push(row);
+
+  if (rows.length > 1) {
+    const last = rows[rows.length - 1];
+    if (last.length === 1 && last[0] === "") {
+      rows.pop();
+    }
+  }
+  return rows;
+}
+
+/** Parses clipboard text as TSV when tabs are present, CSV when commas delimit columns, or plain lines. */
+function parseClipboardGrid(text: string): string[][] {
+  if (text.includes("\t")) {
+    const lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+    if (lines.length > 1 && lines[lines.length - 1] === "") {
+      lines.pop();
+    }
+    return lines.map((line) => line.split("\t"));
+  }
+  if (text.includes(",")) {
+    const csvRows = parseCsvGrid(text);
+    const hasMultiCol = csvRows.some((r) => r.length > 1);
+    if (hasMultiCol || csvRows.length > 1) {
+      return csvRows;
+    }
+  }
+  const lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  return lines.map((line) => [line]);
+}
+
+function parseCellInputValue(field: FieldSpec, rawVal: string): unknown {
+  if (
+    field.field_type === "Number" ||
+    field.field_type === "Currency" ||
+    field.field_type === "Percent" ||
+    field.field_type === "Rating"
+  ) {
+    if (rawVal.trim() === "") return null;
+    const num = Number(rawVal);
+    return isNaN(num) ? rawVal : num;
+  }
+  if (field.field_type === "Checkbox" || field.field_type === "Boolean") {
+    const low = rawVal.trim().toLowerCase();
+    if (low === "true") return true;
+    if (low === "false") return false;
+    return rawVal;
+  }
+  return rawVal;
 }
 
 function isReadOnlyField(field?: FieldSpec): boolean {
@@ -273,6 +377,10 @@ export function DataGrid({
   groupHeader,
   formatCell,
   onPatch,
+  onBatchPatch,
+  onInlineCreateRow,
+  onOpenLinkedRecord,
+  onHeaderFilter,
   onUndoBatch,
   tableName = "this table",
   updatedByOthers,
@@ -306,6 +414,26 @@ export function DataGrid({
   const gridContainerRef = useRef<HTMLDivElement | null>(null);
   const [loadedOrgUnits, setLoadedOrgUnits] = useState<OrgUnitOption[]>([]);
   const [activeIssueIndex, setActiveIssueIndex] = useState<number>(-1);
+  // Mouse drag-to-fill state from the bottom-right selection fill handle.
+  const [fillDrag, setFillDrag] = useState<{
+    sourceMinRow: number;
+    sourceMaxRow: number;
+    sourceMinCol: number;
+    sourceMaxCol: number;
+    targetMaxRow: number;
+  } | null>(null);
+  const fillDragRef = useRef<typeof fillDrag>(null);
+  fillDragRef.current = fillDrag;
+  // Multi-row bulk edit popover state in the floating selection bar.
+  const [bulkEditOpen, setBulkEditOpen] = useState<boolean>(false);
+  const [bulkFieldName, setBulkFieldName] = useState<string>("");
+  const [bulkValue, setBulkValue] = useState<string>("");
+  const [bulkBoolValue, setBulkBoolValue] = useState<boolean>(false);
+  // Inline keyboard-first "+ Add row" draft row state.
+  const [inlineDraftActive, setInlineDraftActive] = useState<boolean>(false);
+  const [inlineDraftValues, setInlineDraftValues] = useState<Record<string, unknown>>({});
+  const [inlineDraftSaving, setInlineDraftSaving] = useState<boolean>(false);
+  const inlineInputRefs = useRef<Record<string, HTMLInputElement | HTMLSelectElement | null>>({});
 
   const effectiveTable = useMemo<AppTable>(() => {
     if (tableProp) return tableProp;
@@ -402,6 +530,14 @@ export function DataGrid({
     return unhidden;
   }, [fields, hidden_columns, column_order]);
 
+  const editableBulkFields = useMemo(
+    () =>
+      visibleFields.filter(
+        (f) => !isReadOnlyField(f) && f.field_type !== "Button" && f.field_type !== "Relation"
+      ),
+    [visibleFields]
+  );
+
   const MIN_COLUMN_WIDTH = 72;
   const widthsMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -432,6 +568,37 @@ export function DataGrid({
     return batchId;
   }, []);
 
+  const dispatchCellPatches = useCallback(
+    (gesture: PatchRecord[], batchId: string, verb?: string) => {
+      if (gesture.length === 0) return;
+      pushUndoGesture(gesture, batchId, verb);
+      if (onBatchPatch) {
+        const byRow = new Map<string, Record<string, unknown>>();
+        for (const p of gesture) {
+          let changes = byRow.get(p.recordId);
+          if (!changes) {
+            changes = {};
+            byRow.set(p.recordId, changes);
+          }
+          changes[p.fieldName] = p.newValue;
+        }
+        const patches = Array.from(byRow.entries()).map(([recordId, changes]) => ({
+          recordId,
+          changes,
+        }));
+        void Promise.resolve(onBatchPatch(patches, batchId)).catch((e) => {
+          setCopyToast(explainError(e).message);
+          setTimeout(() => setCopyToast(null), 2500);
+        });
+      } else {
+        for (const p of gesture) {
+          onPatch(p.recordId, p.fieldName, p.newValue, batchId);
+        }
+      }
+    },
+    [pushUndoGesture, onBatchPatch, onPatch]
+  );
+
   const handleUndo = useCallback(async () => {
     if (!onUndoBatch) return;
     const cutoff = Date.now() - UNDO_WINDOW_MS;
@@ -440,7 +607,9 @@ export function DataGrid({
     try {
       const result = await onUndoBatch(last.batchId);
       gestures.current = gestures.current.filter((g) => g !== last);
-      undone.current.push({ batchId: result.batch_id, label: last.label, at: Date.now() });
+      if (result && typeof result === "object" && "batch_id" in result && result.batch_id) {
+        undone.current.push({ batchId: result.batch_id, label: last.label, at: Date.now() });
+      }
       setCopyToast(`Undid ${last.label} in ${tableName}.`);
     } catch (e) {
       setCopyToast(explainError(e).message);
@@ -455,7 +624,9 @@ export function DataGrid({
     try {
       const result = await onUndoBatch(next.batchId);
       undone.current.pop();
-      gestures.current.push({ batchId: result.batch_id, label: next.label, at: Date.now() });
+      if (result && typeof result === "object" && "batch_id" in result && result.batch_id) {
+        gestures.current.push({ batchId: result.batch_id, label: next.label, at: Date.now() });
+      }
       setCopyToast(`Redid ${next.label} in ${tableName}.`);
     } catch (e) {
       setCopyToast(explainError(e).message);
@@ -677,6 +848,19 @@ export function DataGrid({
             >
               Sort Descending
             </button>
+            {onHeaderFilter && (
+              <button
+                type="button"
+                data-testid={`header-filter-${field.name}`}
+                onClick={() => {
+                  setActiveHeaderMenu(null);
+                  onHeaderFilter(field.name);
+                }}
+                className="w-full text-left px-3.5 py-2 hover:bg-[var(--md-sys-state-hover)] cursor-pointer transition-colors"
+              >
+                Filter by this column
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -852,15 +1036,14 @@ export function DataGrid({
             oldValue: oldVal,
             newValue: "",
           });
-          onPatch(recId, field.name, "", batchId);
         }
       }
     }
 
     if (gesture.length > 0) {
-      pushUndoGesture(gesture, batchId, "clearing");
+      dispatchCellPatches(gesture, batchId, "clearing");
     }
-  }, [selection, getSelectionBounds, records, visibleFields, getRecordId, onPatch, pushUndoGesture]);
+  }, [selection, getSelectionBounds, records, visibleFields, getRecordId, dispatchCellPatches]);
 
   const handleFillDown = useCallback(() => {
     if (!selection) return;
@@ -885,14 +1068,13 @@ export function DataGrid({
           oldValue: oldVal,
           newValue: topVal,
         });
-        onPatch(recId, field.name, topVal, batchId);
       }
     }
 
     if (gesture.length > 0) {
-      pushUndoGesture(gesture, batchId, "filling");
+      dispatchCellPatches(gesture, batchId, "filling");
     }
-  }, [selection, getSelectionBounds, records, visibleFields, getRecordId, onPatch, pushUndoGesture]);
+  }, [selection, getSelectionBounds, records, visibleFields, getRecordId, dispatchCellPatches]);
 
   const handleCopy = useCallback(async () => {
     if (!selection) return;
@@ -926,10 +1108,49 @@ export function DataGrid({
   useEffect(() => {
     const handleMouseUp = () => {
       isMouseDownRef.current = false;
+      const drag = fillDragRef.current;
+      if (!drag) return;
+      fillDragRef.current = null;
+      setFillDrag(null);
+      if (drag.targetMaxRow <= drag.sourceMaxRow) return;
+
+      const gesture: PatchRecord[] = [];
+      const sourceLen = drag.sourceMaxRow - drag.sourceMinRow + 1;
+      for (let r = drag.sourceMaxRow + 1; r <= drag.targetMaxRow; r++) {
+        const rec = records[r];
+        if (!rec) continue;
+        const recId = getRecordId(rec, r);
+        const srcRowIdx = drag.sourceMinRow + ((r - drag.sourceMaxRow - 1) % sourceLen);
+        const srcRec = records[srcRowIdx];
+        for (let c = drag.sourceMinCol; c <= drag.sourceMaxCol; c++) {
+          const field = visibleFields[c];
+          if (isReadOnlyField(field)) continue;
+          gesture.push({
+            recordId: recId,
+            fieldName: field.name,
+            oldValue: rec[field.name],
+            newValue: srcRec?.[field.name],
+          });
+        }
+      }
+
+      if (gesture.length > 0) {
+        dispatchCellPatches(gesture, newBatchId(), "filling");
+        const anchorRec = records[drag.sourceMinRow];
+        const focusRec = records[drag.targetMaxRow];
+        const anchorField = visibleFields[drag.sourceMinCol];
+        const focusField = visibleFields[drag.sourceMaxCol];
+        if (anchorRec && focusRec && anchorField && focusField) {
+          setSelection({
+            anchor: { recordId: getRecordId(anchorRec, drag.sourceMinRow), fieldName: anchorField.name },
+            focus: { recordId: getRecordId(focusRec, drag.targetMaxRow), fieldName: focusField.name },
+          });
+        }
+      }
     };
     window.addEventListener("mouseup", handleMouseUp);
     return () => window.removeEventListener("mouseup", handleMouseUp);
-  }, []);
+  }, [records, visibleFields, getRecordId, dispatchCellPatches]);
 
   useEffect(() => {
     const handleWindowCopy = (e: ClipboardEvent) => {
@@ -956,61 +1177,191 @@ export function DataGrid({
     if (navigator?.clipboard?.readText) {
       try {
         text = await navigator.clipboard.readText();
-      } catch {
-        // ignore
+      } catch (e) {
+        setCopyToast(explainError(e).message || "Could not read clipboard.");
+        setTimeout(() => setCopyToast(null), 2500);
+        return;
       }
     }
     if (!text) return;
 
-    const lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
-    if (lines.length > 1 && lines[lines.length - 1] === "") {
-      lines.pop();
-    }
-
+    const parsedRows = parseClipboardGrid(text);
     const gesture: PatchRecord[] = [];
+    const overflowRows: Record<string, unknown>[] = [];
     const batchId = newBatchId();
-    lines.forEach((line, rOffset) => {
+
+    parsedRows.forEach((rawCells, rOffset) => {
       const targetRowIdx = startRowIdx + rOffset;
-      if (targetRowIdx >= records.length) return;
-      const record = records[targetRowIdx];
-      const recId = getRecordId(record, targetRowIdx);
+      if (targetRowIdx < records.length) {
+        const record = records[targetRowIdx];
+        const recId = getRecordId(record, targetRowIdx);
 
-      const rawCells = line.includes("\t") ? line.split("\t") : [line];
-      rawCells.forEach((rawVal, cOffset) => {
-        const targetColIdx = startColIdx + cOffset;
-        if (targetColIdx >= visibleFields.length) return;
-        const field = visibleFields[targetColIdx];
-        if (isReadOnlyField(field)) return;
+        rawCells.forEach((rawVal, cOffset) => {
+          const targetColIdx = startColIdx + cOffset;
+          if (targetColIdx >= visibleFields.length) return;
+          const field = visibleFields[targetColIdx];
+          if (isReadOnlyField(field)) return;
 
-        let parsedVal: unknown = rawVal;
-        if (
-          field.field_type === "Number" ||
-          field.field_type === "Currency" ||
-          field.field_type === "Percent"
-        ) {
-          if (rawVal.trim() === "") {
-            parsedVal = null;
-          } else {
-            const num = Number(rawVal);
-            parsedVal = isNaN(num) ? rawVal : num;
-          }
-        }
-
-        const oldVal = record[field.name];
-        gesture.push({
-          recordId: recId,
-          fieldName: field.name,
-          oldValue: oldVal,
-          newValue: parsedVal,
+          const parsedVal = parseCellInputValue(field, rawVal);
+          const oldVal = record[field.name];
+          gesture.push({
+            recordId: recId,
+            fieldName: field.name,
+            oldValue: oldVal,
+            newValue: parsedVal,
+          });
         });
-        onPatch(recId, field.name, parsedVal, batchId);
-      });
+      } else if (onInlineCreateRow && overflowRows.length < MAX_PASTE_OVERFLOW_ROWS) {
+        const draft: Record<string, unknown> = {};
+        rawCells.forEach((rawVal, cOffset) => {
+          const targetColIdx = startColIdx + cOffset;
+          if (targetColIdx >= visibleFields.length) return;
+          const field = visibleFields[targetColIdx];
+          if (isReadOnlyField(field) || field.field_type === "Button" || field.field_type === "Relation") return;
+          draft[field.name] = parseCellInputValue(field, rawVal);
+        });
+        if (Object.keys(draft).length > 0) {
+          overflowRows.push(draft);
+        }
+      }
     });
 
     if (gesture.length > 0) {
-      pushUndoGesture(gesture, batchId, "pasting");
+      dispatchCellPatches(gesture, batchId, "pasting");
     }
-  }, [selection, records, visibleFields, getRecordId, onPatch, pushUndoGesture]);
+
+    if (onInlineCreateRow && overflowRows.length > 0) {
+      try {
+        for (const draft of overflowRows) {
+          await onInlineCreateRow(draft);
+        }
+      } catch (e) {
+        setCopyToast(explainError(e).message);
+        setTimeout(() => setCopyToast(null), 2500);
+      }
+    }
+  }, [selection, records, visibleFields, getRecordId, dispatchCellPatches, onInlineCreateRow]);
+
+  const handleOpenBulkEdit = useCallback(() => {
+    if (!selection || editableBulkFields.length === 0) return;
+    if (bulkEditOpen) {
+      setBulkEditOpen(false);
+      return;
+    }
+    const activeField = editableBulkFields.find((f) => f.name === selection.focus.fieldName);
+    const defaultField = activeField ?? editableBulkFields[0];
+    setBulkFieldName(defaultField.name);
+    setBulkValue("");
+    setBulkBoolValue(false);
+    setBulkEditOpen(true);
+  }, [selection, editableBulkFields, bulkEditOpen]);
+
+  const handleApplyBulkEdit = useCallback(() => {
+    if (!selection) return;
+    const field = editableBulkFields.find((f) => f.name === bulkFieldName);
+    if (!field) return;
+
+    const { minRow, maxRow } = getSelectionBounds();
+    const finalVal: unknown =
+      field.field_type === "Checkbox" || field.field_type === "Boolean"
+        ? bulkBoolValue
+        : parseCellInputValue(field, bulkValue);
+
+    const gesture: PatchRecord[] = [];
+    for (let r = minRow; r <= maxRow; r++) {
+      const rec = records[r];
+      if (!rec) continue;
+      const recId = getRecordId(rec, r);
+      gesture.push({
+        recordId: recId,
+        fieldName: field.name,
+        oldValue: rec[field.name],
+        newValue: finalVal,
+      });
+    }
+
+    if (gesture.length > 0) {
+      dispatchCellPatches(gesture, newBatchId(), "bulk editing");
+    }
+    setBulkEditOpen(false);
+  }, [selection, editableBulkFields, bulkFieldName, getSelectionBounds, bulkBoolValue, bulkValue, records, getRecordId, dispatchCellPatches]);
+
+  const activateInlineDraft = useCallback(() => {
+    if (!onInlineCreateRow || editableBulkFields.length === 0) return;
+    setIsEditing(false);
+    setBulkEditOpen(false);
+    setInlineDraftValues({});
+    setInlineDraftActive(true);
+  }, [onInlineCreateRow, editableBulkFields]);
+
+  useEffect(() => {
+    if (inlineDraftActive && editableBulkFields.length > 0) {
+      inlineInputRefs.current[editableBulkFields[0].name]?.focus();
+    }
+  }, [inlineDraftActive, editableBulkFields]);
+
+  useEffect(() => {
+    if (!selection && bulkEditOpen) {
+      setBulkEditOpen(false);
+    }
+  }, [selection, bulkEditOpen]);
+
+  const submitInlineDraft = useCallback(async () => {
+    if (!onInlineCreateRow || inlineDraftSaving) return;
+    const draft: Record<string, unknown> = {};
+    for (const field of editableBulkFields) {
+      const raw = inlineDraftValues[field.name];
+      if (raw === undefined) continue;
+      if (typeof raw === "string") {
+        if (raw === "") continue;
+        draft[field.name] = parseCellInputValue(field, raw);
+      } else {
+        draft[field.name] = raw;
+      }
+    }
+    setInlineDraftSaving(true);
+    try {
+      await onInlineCreateRow(draft);
+      setInlineDraftValues({});
+      setTimeout(() => {
+        if (editableBulkFields.length > 0) {
+          inlineInputRefs.current[editableBulkFields[0].name]?.focus();
+        }
+      }, 0);
+    } catch (e) {
+      setCopyToast(explainError(e).message);
+      setTimeout(() => setCopyToast(null), 2500);
+    } finally {
+      setInlineDraftSaving(false);
+    }
+  }, [onInlineCreateRow, inlineDraftSaving, editableBulkFields, inlineDraftValues]);
+
+  const handleInlineDraftKeyDown = useCallback(
+    (e: React.KeyboardEvent, fieldName: string) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setInlineDraftValues({});
+        setInlineDraftActive(false);
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void submitInlineDraft();
+        return;
+      }
+      if (e.key === "Tab") {
+        const idx = editableBulkFields.findIndex((f) => f.name === fieldName);
+        if (idx === -1) return;
+        const targetIdx = e.shiftKey ? idx - 1 : idx + 1;
+        if (targetIdx >= 0 && targetIdx < editableBulkFields.length) {
+          e.preventDefault();
+          inlineInputRefs.current[editableBulkFields[targetIdx].name]?.focus();
+        }
+      }
+    },
+    [editableBulkFields, submitInlineDraft]
+  );
 
   const handleCellClick = (
     e: React.MouseEvent,
@@ -1257,10 +1608,10 @@ export function DataGrid({
   }, [isEditing]);
 
   useEffect(() => {
-    if (!isEditing && selection && activeCellRef.current) {
+    if (!isEditing && !inlineDraftActive && !bulkEditOpen && selection && activeCellRef.current) {
       activeCellRef.current.focus();
     }
-  }, [isEditing, selection]);
+  }, [isEditing, inlineDraftActive, bulkEditOpen, selection]);
 
   const densityClass = getDensityClasses(rowDensity);
 
@@ -1370,6 +1721,10 @@ export function DataGrid({
                   <th
                     key={header.id}
                     draggable
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setActiveHeaderMenu(colName);
+                    }}
                     onDragStart={() => setDraggedColName(colName)}
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={() => {
@@ -1481,6 +1836,13 @@ export function DataGrid({
                   const isLeftEdge = selected && colIdx === minCol;
                   const isRightEdge = selected && colIdx === maxCol;
                   const isBottomRightCorner = selected && isBottomEdge && isRightEdge;
+                  const isFillPreview = Boolean(
+                    fillDrag &&
+                      rowIdx > fillDrag.sourceMaxRow &&
+                      rowIdx <= fillDrag.targetMaxRow &&
+                      colIdx >= fillDrag.sourceMinCol &&
+                      colIdx <= fillDrag.sourceMaxCol
+                  );
 
                   const borderClasses = selected
                     ? `${isTopEdge ? "border-t-2 border-t-[var(--md-sys-color-primary)]" : ""} ${
@@ -1499,6 +1861,7 @@ export function DataGrid({
                       data-focused={isFocus ? "true" : "false"}
                       data-selected={selected ? "true" : "false"}
                       data-editing={isCellEditing ? "true" : "false"}
+                      data-fill-preview={isFillPreview ? "true" : undefined}
                       data-invalid={cellIssue ? "true" : undefined}
                       aria-invalid={cellIssue ? "true" : undefined}
                       title={cellIssue ? cellIssue.message : undefined}
@@ -1516,10 +1879,29 @@ export function DataGrid({
                         }
                       }}
                       onMouseEnter={() => {
+                        if (fillDragRef.current) {
+                          const nextTarget = Math.max(fillDragRef.current.sourceMaxRow, rowIdx);
+                          if (fillDragRef.current.targetMaxRow !== nextTarget) {
+                            const nextDrag = { ...fillDragRef.current, targetMaxRow: nextTarget };
+                            fillDragRef.current = nextDrag;
+                            setFillDrag(nextDrag);
+                          }
+                          return;
+                        }
                         if (isMouseDownRef.current && selection) {
                           const cellAddr: CellAddr = { recordId, fieldName: field.name };
                           setSelection((prev) => (prev ? { anchor: prev.anchor, focus: cellAddr } : null));
                           setIsEditing(false);
+                        }
+                      }}
+                      onMouseMove={() => {
+                        if (fillDragRef.current) {
+                          const nextTarget = Math.max(fillDragRef.current.sourceMaxRow, rowIdx);
+                          if (fillDragRef.current.targetMaxRow !== nextTarget) {
+                            const nextDrag = { ...fillDragRef.current, targetMaxRow: nextTarget };
+                            fillDragRef.current = nextDrag;
+                            setFillDrag(nextDrag);
+                          }
                         }
                       }}
                       onClick={(e) => {
@@ -1531,7 +1913,9 @@ export function DataGrid({
                         handleCellKeyDown(e, recordId, field, cellVal)
                       }
                       className={`relative border-r border-[var(--md-sys-color-outline-variant)]/30 last:border-r-0 outline-none transition-shadow ${densityClass} ${
-                        isFocus
+                        isFillPreview
+                          ? "outline-dashed outline-2 outline-[var(--md-sys-color-primary)] -outline-offset-2 bg-[var(--md-sys-color-primary-container)]/20"
+                          : isFocus
                           ? cellIssue
                             ? "ring-2 ring-[var(--md-sys-color-bad)] ring-inset z-10 bg-[var(--md-sys-color-bad-container)]/40"
                             : "ring-2 ring-[var(--md-sys-color-primary)] ring-inset z-10 bg-[var(--md-sys-color-primary-container)]/25"
@@ -1764,6 +2148,17 @@ export function DataGrid({
                               label={field.label}
                               cardinality={one ? "one" : "many"}
                               value={ids.map((id) => ({ id, label: recordLabel(target, target?.records?.find((r) => String(r.id) === id), id) }))}
+                              canOpen={onOpenLinkedRecord ? () => true : undefined}
+                              onOpen={
+                                onOpenLinkedRecord
+                                  ? (linkedRecordId) =>
+                                      onOpenLinkedRecord(
+                                        field.link_target_table || field.target_table_id || "",
+                                        linkedRecordId,
+                                        field.link_target_app
+                                      )
+                                  : undefined
+                              }
                               cellRef={isFocus ? (el) => (activeCellRef.current = el) : undefined}
                               onChange={(next) => {
                                 const patchVal = one ? (next[0]?.id ?? null) : next.map((n) => n.id);
@@ -1813,7 +2208,25 @@ export function DataGrid({
                                     const label = matched
                                       ? `${prefix}${matched[displayCol] || matched.name || matched.title || id}`
                                       : `${prefix}${id}`;
-                                    return (
+                                    return onOpenLinkedRecord ? (
+                                      <button
+                                        key={id}
+                                        type="button"
+                                        data-testid={`link-pill-${recordId}-${id}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onOpenLinkedRecord(
+                                            field.target_table_id || field.link_target_table || "",
+                                            id,
+                                            field.link_target_app
+                                          );
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)] hover:brightness-95 underline decoration-dotted underline-offset-2 cursor-pointer transition-all"
+                                      >
+                                        <span className="text-[10px]" aria-hidden="true">🔗</span>
+                                        <span>{label}</span>
+                                      </button>
+                                    ) : (
                                       <span
                                         key={id}
                                         data-testid={`link-pill-${recordId}-${id}`}
@@ -2035,7 +2448,23 @@ export function DataGrid({
                       {isBottomRightCorner && (
                         <div
                           data-testid="grid-fill-handle"
-                          className="absolute -bottom-1 -right-1 w-2 h-2 rounded-xs bg-[var(--md-sys-color-primary)] border border-[var(--md-sys-color-surface-container-lowest)] z-20 cursor-crosshair"
+                          onMouseDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const bounds = getSelectionBounds();
+                            const initial = {
+                              sourceMinRow: bounds.minRow,
+                              sourceMaxRow: bounds.maxRow,
+                              sourceMinCol: bounds.minCol,
+                              sourceMaxCol: bounds.maxCol,
+                              targetMaxRow: bounds.maxRow,
+                            };
+                            fillDragRef.current = initial;
+                            setFillDrag(initial);
+                          }}
+                          className="absolute -bottom-1 -right-1 w-2.5 h-2.5 rounded-xs bg-[var(--md-sys-color-primary)] border border-[var(--md-sys-color-surface-container-lowest)] z-20 cursor-crosshair"
+                          title="Drag down to fill cells"
                         />
                       )}
                     </td>
@@ -2045,6 +2474,161 @@ export function DataGrid({
               </React.Fragment>
             );
           })}
+          {onInlineCreateRow && editableBulkFields.length > 0 && (
+            <tr
+              data-testid="grid-inline-add-row"
+              className={
+                inlineDraftActive
+                  ? "bg-[var(--md-sys-color-primary-container)]/15 border-t-2 border-[var(--md-sys-color-primary)]/40"
+                  : "bg-[var(--md-sys-color-surface-container-low)]/50 hover:bg-[var(--md-sys-color-surface-container-low)] border-t border-[var(--md-sys-color-outline-variant)]/40 transition-colors"
+              }
+            >
+              {!inlineDraftActive ? (
+                <td
+                  colSpan={
+                    visibleFields.length +
+                    (leadingColumn ? 1 : 0) +
+                    (onOpenRecord ? 1 : 0) +
+                    (trailingHeader ? 1 : 0)
+                  }
+                  className="p-0"
+                >
+                  <button
+                    type="button"
+                    data-testid="grid-inline-add-row-btn"
+                    onClick={activateInlineDraft}
+                    className="w-full text-left py-2.5 px-3.5 text-xs font-medium text-[var(--md-sys-color-primary)] hover:bg-[var(--md-sys-color-primary-container)]/30 cursor-pointer transition-colors"
+                  >
+                    + Add row
+                  </button>
+                </td>
+              ) : (
+                <>
+                  {leadingColumn && (
+                    <td className="px-2.5 text-[10px] font-semibold text-[var(--md-sys-color-primary)]">
+                      New
+                    </td>
+                  )}
+                  {onOpenRecord && (
+                    <td className="px-2.5 text-[10px] font-semibold text-[var(--md-sys-color-primary)]">
+                      New
+                    </td>
+                  )}
+                  {visibleFields.map((field) => {
+                    const isEditable =
+                      !isReadOnlyField(field) &&
+                      field.field_type !== "Button" &&
+                      field.field_type !== "Relation";
+                    if (!isEditable) {
+                      return (
+                        <td
+                          key={field.name}
+                          className={`${densityClass} border-r border-[var(--md-sys-color-outline-variant)]/30 last:border-r-0 text-[var(--md-sys-color-on-surface-variant)]/60 italic`}
+                        >
+                          Auto
+                        </td>
+                      );
+                    }
+                    if (field.field_type === "Checkbox" || field.field_type === "Boolean") {
+                      return (
+                        <td
+                          key={field.name}
+                          className={`${densityClass} border-r border-[var(--md-sys-color-outline-variant)]/30 last:border-r-0`}
+                        >
+                          <input
+                            ref={(el) => {
+                              inlineInputRefs.current[field.name] = el;
+                            }}
+                            type="checkbox"
+                            aria-label={`New row ${field.label}`}
+                            data-testid={`inline-add-input-${field.name}`}
+                            checked={Boolean(inlineDraftValues[field.name])}
+                            disabled={inlineDraftSaving}
+                            onChange={(e) =>
+                              setInlineDraftValues((prev) => ({
+                                ...prev,
+                                [field.name]: e.target.checked,
+                              }))
+                            }
+                            onKeyDown={(e) => handleInlineDraftKeyDown(e, field.name)}
+                            className="rounded accent-[var(--md-sys-color-primary)] cursor-pointer h-4 w-4"
+                          />
+                        </td>
+                      );
+                    }
+                    if (field.field_type === "Select") {
+                      return (
+                        <td
+                          key={field.name}
+                          className={`${densityClass} border-r border-[var(--md-sys-color-outline-variant)]/30 last:border-r-0`}
+                        >
+                          <select
+                            ref={(el) => {
+                              inlineInputRefs.current[field.name] = el;
+                            }}
+                            aria-label={`New row ${field.label}`}
+                            data-testid={`inline-add-input-${field.name}`}
+                            value={String(inlineDraftValues[field.name] ?? "")}
+                            disabled={inlineDraftSaving}
+                            onChange={(e) =>
+                              setInlineDraftValues((prev) => ({
+                                ...prev,
+                                [field.name]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => handleInlineDraftKeyDown(e, field.name)}
+                            className="w-full px-2 py-1 text-xs rounded-lg border border-[var(--md-sys-color-outline-variant)] focus:border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] focus:outline-none"
+                          >
+                            <option value="">Select {field.label}...</option>
+                            {(field.select_options || []).map((rawOpt) => {
+                              const opt =
+                                typeof rawOpt === "string" ? { id: rawOpt, label: rawOpt } : rawOpt;
+                              return (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.label}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </td>
+                      );
+                    }
+                    return (
+                      <td
+                        key={field.name}
+                        className={`${densityClass} border-r border-[var(--md-sys-color-outline-variant)]/30 last:border-r-0`}
+                      >
+                        <input
+                          ref={(el) => {
+                            inlineInputRefs.current[field.name] = el;
+                          }}
+                          type={getInputType(field.field_type)}
+                          aria-label={`New row ${field.label}`}
+                          placeholder={field.label}
+                          data-testid={`inline-add-input-${field.name}`}
+                          value={String(inlineDraftValues[field.name] ?? "")}
+                          disabled={inlineDraftSaving}
+                          onChange={(e) =>
+                            setInlineDraftValues((prev) => ({
+                              ...prev,
+                              [field.name]: e.target.value,
+                            }))
+                          }
+                          onKeyDown={(e) => handleInlineDraftKeyDown(e, field.name)}
+                          className="w-full px-2 py-1 text-xs rounded-lg border border-[var(--md-sys-color-outline-variant)] focus:border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] focus:outline-none"
+                        />
+                      </td>
+                    );
+                  })}
+                  {trailingHeader && (
+                    <td className="px-2 py-1.5 text-[10px] text-[var(--md-sys-color-on-surface-variant)] whitespace-nowrap">
+                      Enter to add
+                    </td>
+                  )}
+                </>
+              )}
+            </tr>
+          )}
         </tbody>
         {/* Footer Summary Row */}
         {visibleFields.some((f) => columnSummaries[f.name]) && (
@@ -2074,18 +2658,171 @@ export function DataGrid({
       </table>
       {(() => {
         const { minRow, maxRow, minCol, maxCol } = getSelectionBounds();
-        const totalSelected = (maxRow - minRow + 1) * (maxCol - minCol + 1);
-        if (!selection || totalSelected <= 1) return null;
+        const selectedRowCount = maxRow - minRow + 1;
+        const selectedColCount = maxCol - minCol + 1;
+        const totalSelected = selectedRowCount * selectedColCount;
+        if (!selection || totalSelected < 1) return null;
+
+        const selectedBulkField =
+          editableBulkFields.find((f) => f.name === bulkFieldName) ?? editableBulkFields[0];
 
         return (
           <div
             data-testid="selection-status-badge"
             className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 bg-[var(--md-sys-color-on-surface)] text-[var(--md-sys-color-surface)] px-4 py-2 rounded-full shadow-[var(--md-sys-elevation-3)] flex items-center gap-3 text-xs font-medium select-none"
           >
+            {bulkEditOpen && selectedBulkField && (
+              <div
+                role="dialog"
+                aria-label="Bulk edit selected rows"
+                data-testid="grid-bulk-edit-popover"
+                onClick={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setBulkEditOpen(false);
+                  }
+                }}
+                className="absolute bottom-full left-1/2 -translate-x-1/2 mb-3 w-72 rounded-2xl bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface)] border border-[var(--md-sys-color-outline-variant)]/70 shadow-[var(--md-sys-elevation-3)] p-4 text-left"
+              >
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleApplyBulkEdit();
+                  }}
+                  className="space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[var(--md-sys-color-on-surface)]">
+                      Bulk edit ({selectedRowCount} {selectedRowCount === 1 ? "row" : "rows"})
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Close bulk edit"
+                      onClick={() => setBulkEditOpen(false)}
+                      className="text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] cursor-pointer px-1"
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="grid-bulk-edit-field"
+                      className="block text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]"
+                    >
+                      Field
+                    </label>
+                    <select
+                      id="grid-bulk-edit-field"
+                      data-testid="grid-bulk-edit-field"
+                      value={selectedBulkField.name}
+                      onChange={(e) => {
+                        setBulkFieldName(e.target.value);
+                        setBulkValue("");
+                        setBulkBoolValue(false);
+                      }}
+                      className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] focus:border-[var(--md-sys-color-primary)] focus:outline-none"
+                    >
+                      {editableBulkFields.map((f) => (
+                        <option key={f.name} value={f.name}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="grid-bulk-edit-value"
+                      className="block text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]"
+                    >
+                      Value
+                    </label>
+                    {selectedBulkField.field_type === "Select" ? (
+                      <select
+                        id="grid-bulk-edit-value"
+                        data-testid="grid-bulk-edit-value"
+                        value={bulkValue}
+                        onChange={(e) => setBulkValue(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] focus:border-[var(--md-sys-color-primary)] focus:outline-none"
+                      >
+                        <option value="">Select value...</option>
+                        {(selectedBulkField.select_options || []).map((rawOpt) => {
+                          const opt =
+                            typeof rawOpt === "string" ? { id: rawOpt, label: rawOpt } : rawOpt;
+                          return (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    ) : selectedBulkField.field_type === "Checkbox" ||
+                      selectedBulkField.field_type === "Boolean" ? (
+                      <label className="flex items-center gap-2 py-1 text-xs text-[var(--md-sys-color-on-surface)] cursor-pointer">
+                        <input
+                          id="grid-bulk-edit-value"
+                          data-testid="grid-bulk-edit-value"
+                          type="checkbox"
+                          checked={bulkBoolValue}
+                          onChange={(e) => setBulkBoolValue(e.target.checked)}
+                          className="rounded accent-[var(--md-sys-color-primary)] h-4 w-4 cursor-pointer"
+                        />
+                        <span>{bulkBoolValue ? "Checked (true)" : "Unchecked (false)"}</span>
+                      </label>
+                    ) : (
+                      <input
+                        id="grid-bulk-edit-value"
+                        data-testid="grid-bulk-edit-value"
+                        type={getInputType(selectedBulkField.field_type)}
+                        value={bulkValue}
+                        onChange={(e) => setBulkValue(e.target.value)}
+                        placeholder={`Enter ${selectedBulkField.label.toLowerCase()}...`}
+                        className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] focus:border-[var(--md-sys-color-primary)] focus:outline-none"
+                      />
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setBulkEditOpen(false)}
+                      className="px-3 py-1.5 rounded-full text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-state-hover)] cursor-pointer transition-colors"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      data-testid="grid-bulk-edit-apply"
+                      className="m3-btn-filled !py-1.5 !px-3.5 !text-xs cursor-pointer"
+                    >
+                      Apply to {selectedRowCount} {selectedRowCount === 1 ? "row" : "rows"}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
             <span>
-              {maxRow - minRow + 1} × {maxCol - minCol + 1} cells selected ({totalSelected})
+              {selectedRowCount} × {selectedColCount} {totalSelected === 1 ? "cell" : "cells"} selected ({totalSelected})
             </span>
             <div className="h-3.5 w-px bg-[var(--md-sys-color-outline)]/40" />
+            {editableBulkFields.length > 0 && (
+              <button
+                type="button"
+                data-testid="grid-bulk-edit-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleOpenBulkEdit();
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] hover:brightness-95 font-medium cursor-pointer transition-colors text-xs"
+                title="Bulk edit selected rows"
+              >
+                Bulk edit
+              </button>
+            )}
             <button
               type="button"
               data-testid="grid-bulk-copy-btn"
