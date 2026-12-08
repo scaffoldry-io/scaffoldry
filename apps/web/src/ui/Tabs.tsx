@@ -38,7 +38,7 @@ export function Tabs({ tabs, selectedId, onSelect, ariaLabel }: TabsProps) {
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className="flex space-x-1 border-b border-gray-200 dark:border-gray-800"
+      className="inline-flex flex-wrap items-center gap-1 p-1.5 rounded-full bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/60"
     >
       {tabs.map((tab, idx) => {
         const isSelected = tab.id === selectedId;
@@ -53,10 +53,10 @@ export function Tabs({ tabs, selectedId, onSelect, ariaLabel }: TabsProps) {
             tabIndex={isSelected ? 0 : -1}
             onClick={() => onSelect(tab.id)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
-            className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+            className={`px-4 py-1.5 text-sm rounded-full transition-colors ${
               isSelected
-                ? "border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400"
-                : "border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
+                ? "bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] font-semibold shadow-[var(--md-sys-elevation-1)]"
+                : "text-[var(--md-sys-color-on-surface-variant)] font-medium hover:bg-[var(--md-sys-state-hover)] hover:text-[var(--md-sys-color-on-surface)]"
             }`}
           >
             {tab.label}

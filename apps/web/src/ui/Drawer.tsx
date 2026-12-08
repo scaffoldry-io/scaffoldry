@@ -89,7 +89,7 @@ export function Drawer({
   return (
     <div
       data-testid={testId}
-      className={`fixed inset-0 z-40 flex bg-black/40 backdrop-blur-xs ${
+      className={`fixed inset-0 z-40 flex bg-[var(--md-sys-color-scrim)] backdrop-blur-xs ${
         variant === "modal" ? "items-center justify-center p-4" : "justify-end"
       }`}
     >
@@ -99,14 +99,16 @@ export function Drawer({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className={`w-full ${WIDTH[variant === "modal" ? size : "lg"]} bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 shadow-xl flex flex-col focus:outline-none ${
-          variant === "modal" ? "max-h-[90vh] rounded-xl border" : "h-full border-l"
+        className={`w-full ${WIDTH[variant === "modal" ? size : "lg"]} bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] border-[var(--md-sys-color-outline-variant)] shadow-[var(--md-sys-elevation-3)] flex flex-col focus:outline-none overflow-hidden ${
+          variant === "modal"
+            ? "max-h-[90vh] rounded-3xl border"
+            : "h-full rounded-l-3xl border-l"
         }`}
       >
-        <div className="flex items-center justify-between p-4 border-b border-gray-200 dark:border-gray-800">
+        <div className="flex items-center justify-between gap-3 px-6 py-5 border-b border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/55">
           <h2
             id={titleId}
-            className="text-lg font-semibold text-gray-900 dark:text-gray-100"
+            className="text-lg font-semibold tracking-tight text-[var(--md-sys-color-on-surface)]"
           >
             {title}
           </h2>
@@ -117,13 +119,13 @@ export function Drawer({
               onClick={onClose}
               data-testid={closeTestId}
               aria-label="Close panel"
-              className="p-1 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-state-hover)] hover:text-[var(--md-sys-color-on-surface)] transition-colors"
             >
               ✕
             </button>
           </div>
         </div>
-        <div className="flex-1 overflow-y-auto p-4">{children}</div>
+        <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
       </div>
     </div>
   );

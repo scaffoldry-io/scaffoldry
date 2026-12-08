@@ -25,3 +25,4 @@ export * from "./VirtualGrid";
 export * from "./charts";
 export * from "./Attachments";
 export * from "./PresenceAvatars";
+export * from "./CommandPalette";

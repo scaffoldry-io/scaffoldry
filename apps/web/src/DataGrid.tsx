@@ -11,6 +11,18 @@ import { explainError } from "./ui/explainError";
 import { AttachmentChips, type AttachedFile } from "./ui/Attachments";
 import { LinkCell } from "./LinkCell";
 import { linkedIds, linkTargetApp, recordLabel } from "./LinkedRecords";
+import { GridValidationBar } from "./GridValidationBar";
+import { UnitPicker } from "./UnitPicker";
+import {
+  cellIssueKey,
+  fetchOrgUnits,
+  isAutoPopulatedField,
+  isSensitiveField,
+  isUnitField,
+  resolveOrgUnit,
+  validateTableRecords,
+  type OrgUnitOption,
+} from "./gridValidation";
 
 export type CellAddr = { recordId: string; fieldName: string };
 
@@ -63,6 +75,10 @@ export type DataGridProps = {
   onEditingChange?: (cell: { recordId: string; fieldName: string } | null) => void;
   /** Adds an Open button to each row. It is told which record was opened. */
   onOpenRecord?: (recordId: string) => void;
+  /** Optional table metadata (declared key, unit_field, unit_required, default_unit_id) for live validation & governance chrome. */
+  table?: AppTable;
+  /** Preloaded governed organization units for Unit columns. Loaded lazily from /orgs only when a Unit column exists. */
+  orgUnits?: OrgUnitOption[];
 };
 
 type Gesture = { batchId: string; label: string; at: number };
@@ -224,14 +240,14 @@ function getInputType(fieldType: FieldType): string {
 function getDensityClasses(rowDensity?: RowDensity): string {
   switch (rowDensity) {
     case "compact":
-      return "py-1 px-2.5 text-xs";
+      return "py-1.5 px-3 text-xs";
     case "tall":
-      return "py-3 px-3.5 text-sm";
+      return "py-3.5 px-4 text-sm";
     case "extra_tall":
-      return "py-4 px-4 text-sm";
+      return "py-4.5 px-4 text-sm";
     case "medium":
     default:
-      return "py-2 px-3 text-xs";
+      return "py-2.5 px-3.5 text-xs";
   }
 }
 
@@ -263,6 +279,8 @@ export function DataGrid({
   changedUnderEdit,
   onEditingChange,
   onOpenRecord,
+  table: tableProp,
+  orgUnits,
 }: DataGridProps) {
   const [selection, setSelection] = useState<SelectionRange | null>(null);
   const [isEditing, setIsEditing] = useState<boolean>(false);
@@ -285,6 +303,76 @@ export function DataGrid({
   const editTriggerRef = useRef<"key" | "click" | "action">("click");
   const inputRef = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
   const activeCellRef = useRef<HTMLElement | null>(null);
+  const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const [loadedOrgUnits, setLoadedOrgUnits] = useState<OrgUnitOption[]>([]);
+  const [activeIssueIndex, setActiveIssueIndex] = useState<number>(-1);
+
+  const effectiveTable = useMemo<AppTable>(() => {
+    if (tableProp) return tableProp;
+    const matched = tables?.find((t) => t.fields === fields);
+    if (matched) return matched;
+    return { id: "grid", name: tableName, slug: "grid", fields };
+  }, [tableProp, tables, fields, tableName]);
+
+  const hasUnitColumn = useMemo(
+    () => Boolean(effectiveTable.unit_field || fields.some((f) => f.field_type === "Unit")),
+    [effectiveTable.unit_field, fields]
+  );
+
+  useEffect(() => {
+    if (!hasUnitColumn || orgUnits !== undefined) return;
+    const controller = new AbortController();
+    void fetchOrgUnits(controller.signal).then((units) => {
+      if (!controller.signal.aborted) {
+        setLoadedOrgUnits(units);
+      }
+    });
+    return () => controller.abort();
+  }, [hasUnitColumn, orgUnits]);
+
+  const resolvedOrgUnits = orgUnits ?? loadedOrgUnits;
+
+  const validationReport = useMemo(
+    () => validateTableRecords(effectiveTable, records, { orgUnits: resolvedOrgUnits }),
+    [effectiveTable, records, resolvedOrgUnits]
+  );
+
+  useEffect(() => {
+    if (validationReport.totalCount === 0 && activeIssueIndex !== -1) {
+      setActiveIssueIndex(-1);
+    }
+  }, [validationReport.totalCount, activeIssueIndex]);
+
+  const hasGovernanceMetadata = useMemo(
+    () =>
+      Boolean(
+        (effectiveTable.key && effectiveTable.key.fields.length > 0) ||
+          hasUnitColumn ||
+          fields.some((f) => isSensitiveField(f) || isAutoPopulatedField(f))
+      ),
+    [effectiveTable.key, hasUnitColumn, fields]
+  );
+
+  const showValidationBar = records.length > 0 || hasGovernanceMetadata;
+
+  const handleFocusIssue = useCallback((recordId: string, fieldName: string, nextIdx: number) => {
+    setActiveIssueIndex(nextIdx);
+    const addr: CellAddr = { recordId, fieldName };
+    setSelection({ anchor: addr, focus: addr });
+    setIsEditing(false);
+    const targetTestId = `cell-${recordId}-${fieldName}`;
+    const cells = gridContainerRef.current?.querySelectorAll<HTMLElement>("[data-testid]");
+    if (cells) {
+      for (const el of cells) {
+        if (el.getAttribute("data-testid") === targetTestId) {
+          if (typeof el.scrollIntoView === "function") {
+            el.scrollIntoView({ block: "nearest", inline: "nearest" });
+          }
+          break;
+        }
+      }
+    }
+  }, []);
 
   // The cell being typed in, for the view that follows other people's changes.
   const editingRecord = isEditing ? selection?.focus.recordId : undefined;
@@ -483,20 +571,66 @@ export function DataGrid({
     setColumnWidth(name, current + (e.key === "ArrowRight" ? step : -step));
   };
 
-  const renderHeader = (field: FieldSpec) => (
+  const renderHeader = (field: FieldSpec) => {
+    const isKeyField = Boolean(effectiveTable.key?.fields.includes(field.name));
+    const isUnit = isUnitField(field, effectiveTable);
+    const isSensitive = isSensitiveField(field);
+    const isAuto = isAutoPopulatedField(field);
+
+    return (
     <div className="select-none w-full group">
     <div className="flex items-center justify-between gap-1.5">
       <div className="flex items-center gap-1.5 truncate">
-        <span className="font-semibold text-slate-700 dark:text-slate-200">
+        {isKeyField && (
+          <span
+            role="img"
+            aria-label="Declared business key"
+            title="Declared business key"
+            className="text-[11px] leading-none text-[var(--md-sys-color-primary)] shrink-0"
+          >
+            🔑
+          </span>
+        )}
+        {isUnit && (
+          <span
+            role="img"
+            aria-label="Governed unit column"
+            title={field.hierarchy ? `Governed unit (${field.hierarchy})` : "Governed unit"}
+            className="text-[11px] leading-none text-[var(--md-sys-color-info)] shrink-0"
+          >
+            🏛
+          </span>
+        )}
+        {isSensitive && (
+          <span
+            role="img"
+            aria-label="Sensitive field"
+            title="Sensitive field"
+            className="text-[11px] leading-none text-[var(--md-sys-color-bad)] shrink-0"
+          >
+            🛡
+          </span>
+        )}
+        {isAuto && (
+          <span
+            role="img"
+            aria-label={`Auto-populated ${field.field_type} column`}
+            title={`Auto-populated (${field.field_type})`}
+            className="text-[11px] leading-none text-[var(--md-sys-color-tertiary)] shrink-0"
+          >
+            ✦
+          </span>
+        )}
+        <span className="font-semibold text-[var(--md-sys-color-on-surface)]">
           {field.label}
         </span>
         {field.ferpa_sensitive && (
-          <span className="text-[9px] px-1 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 font-bold">
+          <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-[var(--md-sys-color-bad-container)] text-[var(--md-sys-color-on-bad-container)] font-semibold">
             FERPA
           </span>
         )}
         {field.field_type === "Relation" && field.linked_dataset_id && (
-          <span className="text-[9px] px-1 py-0.5 rounded bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 font-bold">
+          <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)] font-semibold">
             🔗 {field.linked_dataset_id}
           </span>
         )}
@@ -510,7 +644,7 @@ export function DataGrid({
             e.stopPropagation();
             setActiveHeaderMenu(activeHeaderMenu === field.name ? null : field.name);
           }}
-          className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+          className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded-full hover:bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] cursor-pointer transition-colors"
           data-testid={`column-menu-btn-${field.name}`}
           aria-label={`Column options for ${field.label}`}
         >
@@ -520,7 +654,7 @@ export function DataGrid({
         {/* Popover Header Menu */}
         {activeHeaderMenu === field.name && (
           <div
-            className="absolute z-50 right-0 top-full mt-1 w-56 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-1 text-xs text-slate-700 dark:text-slate-200"
+            className="absolute z-50 right-0 top-full mt-1.5 w-56 bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/60 rounded-2xl shadow-[var(--md-sys-elevation-3)] py-1.5 text-xs text-[var(--md-sys-color-on-surface)]"
             onClick={(e) => e.stopPropagation()}
           >
             <button
@@ -529,7 +663,7 @@ export function DataGrid({
                 setActiveHeaderMenu(null);
                 onViewChange?.({ sort_rules: nextSortRules(field.name, "asc", e.shiftKey) });
               }}
-              className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+              className="w-full text-left px-3.5 py-2 hover:bg-[var(--md-sys-state-hover)] cursor-pointer transition-colors"
             >
               Sort Ascending
             </button>
@@ -539,7 +673,7 @@ export function DataGrid({
                 setActiveHeaderMenu(null);
                 onViewChange?.({ sort_rules: nextSortRules(field.name, "desc", e.shiftKey) });
               }}
-              className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+              className="w-full text-left px-3.5 py-2 hover:bg-[var(--md-sys-state-hover)] cursor-pointer transition-colors"
             >
               Sort Descending
             </button>
@@ -554,7 +688,7 @@ export function DataGrid({
                   });
                 }
               }}
-              className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer text-rose-600 dark:text-rose-400"
+              className="w-full text-left px-3.5 py-2 hover:bg-[var(--md-sys-state-hover)] cursor-pointer text-[var(--md-sys-color-bad)] transition-colors"
             >
               Hide Column
             </button>
@@ -564,7 +698,7 @@ export function DataGrid({
                 setActiveHeaderMenu(null);
                 onViewChange?.({ frozen_through: field.name });
               }}
-              className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer border-t border-slate-100 dark:border-slate-700"
+              className="w-full text-left px-3.5 py-2 hover:bg-[var(--md-sys-state-hover)] cursor-pointer border-t border-[var(--md-sys-color-outline-variant)]/40 transition-colors"
             >
               Freeze through this column
             </button>
@@ -572,8 +706,8 @@ export function DataGrid({
             {(field.field_type === "Number" ||
               field.field_type === "Currency" ||
               field.field_type === "Percent") && (
-              <div className="border-t border-slate-100 dark:border-slate-700 pt-1">
-                <div className="px-3 py-1 text-[10px] font-semibold text-slate-400 uppercase">
+              <div className="border-t border-[var(--md-sys-color-outline-variant)]/40 pt-1">
+                <div className="px-3.5 py-1 text-[10px] font-semibold text-[var(--md-sys-color-on-surface-variant)] uppercase tracking-wider">
                   Summary
                 </div>
                 {["sum", "avg", "min", "max", "count", "none"].map((agg) => (
@@ -591,7 +725,7 @@ export function DataGrid({
                           : [...curSummaries, [field.name, agg] as [string, string]];
                       onViewChange?.({ column_summary: nextSummaries });
                     }}
-                    className="w-full text-left px-4 py-1 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer text-xs"
+                    className="w-full text-left px-4 py-1.5 hover:bg-[var(--md-sys-state-hover)] cursor-pointer text-xs transition-colors"
                   >
                     {agg.toUpperCase()}
                   </button>
@@ -605,7 +739,8 @@ export function DataGrid({
     </div>
     {renderHeaderNote?.(field)}
     </div>
-  );
+    );
+  };
 
   const table = useReactTable({
     data: records,
@@ -1200,16 +1335,28 @@ export function DataGrid({
   }, [visibleFields, summaryByField, records]);
 
   return (
-    <div className="w-full overflow-x-auto select-text font-sans">
+    <div
+      ref={gridContainerRef}
+      className="w-full overflow-x-auto select-text font-sans rounded-2xl bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)]"
+    >
+      {showValidationBar && (
+        <GridValidationBar
+          report={validationReport}
+          table={effectiveTable}
+          fields={visibleFields}
+          activeIssueIndex={activeIssueIndex}
+          onFocusIssue={handleFocusIssue}
+        />
+      )}
       <table className="w-full text-left text-xs border-collapse">
         <thead>
           {table.getHeaderGroups().map((headerGroup) => (
             <tr
               key={headerGroup.id}
-              className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 font-semibold"
+              className="bg-[var(--md-sys-color-surface-container-low)] border-b border-[var(--md-sys-color-outline-variant)]/50 text-[var(--md-sys-color-on-surface-variant)] font-semibold"
             >
               {leadingColumn && leadingColumn.header}
-              {onOpenRecord && <th className="py-2.5 px-2 w-14"><span className="sr-only">Open</span></th>}
+              {onOpenRecord && <th className="py-3 px-2.5 w-16"><span className="sr-only">Open</span></th>}
               {headerGroup.headers.map((header) => {
                 const colName = header.column.id;
                 const width = widthsMap.get(colName);
@@ -1242,8 +1389,8 @@ export function DataGrid({
                       setDraggedColName(null);
                     }}
                     style={{ width: shownWidth ? `${shownWidth}px` : undefined }}
-                    className={`py-2.5 px-3 min-w-[72px] border-r border-slate-200/60 dark:border-slate-800/60 last:border-r-0 relative ${
-                      isFrozen ? "sticky left-0 bg-slate-100 dark:bg-slate-800 z-20" : ""
+                    className={`py-3 px-3.5 min-w-[72px] border-r border-[var(--md-sys-color-outline-variant)]/30 last:border-r-0 relative ${
+                      isFrozen ? "sticky left-0 bg-[var(--md-sys-color-surface-container)] z-20" : ""
                     }`}
                   >
                     {header.isPlaceholder
@@ -1267,7 +1414,7 @@ export function DataGrid({
                         )
                       }
                       onClick={(e) => e.stopPropagation()}
-                      className="absolute top-0 right-0 h-full w-1.5 cursor-col-resize hover:bg-blue-400/60 focus:bg-blue-500/70 focus:outline-none"
+                      className="absolute top-0 right-0 h-full w-1.5 cursor-col-resize hover:bg-[var(--md-sys-color-primary)]/50 focus:bg-[var(--md-sys-color-primary)]/70 focus:outline-none transition-colors"
                     />
                   </th>
                 );
@@ -1276,7 +1423,7 @@ export function DataGrid({
             </tr>
           ))}
         </thead>
-        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+        <tbody className="divide-y divide-[var(--md-sys-color-outline-variant)]/40">
           {table.getRowModel().rows.map((row, rowIdx) => {
             const recordId = getRecordId(row.original, rowIdx);
             const updated = updatedByOthers?.has(recordId) ?? false;
@@ -1292,16 +1439,16 @@ export function DataGrid({
               )}
               <tr
                 data-updated={updated ? "true" : undefined}
-                className={`hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors ${updated ? "bg-amber-50 dark:bg-amber-950/30" : ""}`}
+                className={`hover:bg-[var(--md-sys-state-hover)] transition-colors ${updated ? "bg-[var(--md-sys-color-warn-container)]/50" : ""}`}
               >
                 {leadingColumn && leadingColumn.cell(recordId)}
                 {onOpenRecord && (
-                  <td className="px-2 border-r border-slate-200/60 dark:border-slate-800/60">
+                  <td className="px-2.5 border-r border-[var(--md-sys-color-outline-variant)]/30">
                     <button
                       type="button"
                       aria-label={`Open ${String(row.original[visibleFields[0]?.name] || recordId)}`}
                       onClick={() => onOpenRecord(recordId)}
-                      className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-800 cursor-pointer"
+                      className="px-2.5 py-0.5 rounded-full border border-[var(--md-sys-color-outline-variant)] text-[11px] font-medium text-[var(--md-sys-color-primary)] hover:bg-[var(--md-sys-color-primary-container)]/60 cursor-pointer transition-colors"
                     >
                       Open
                     </button>
@@ -1319,6 +1466,12 @@ export function DataGrid({
                   const selected = isCellSelected(recordId, fieldName);
                   const isCellEditing = isFocus && isEditing;
                   const readOnly = isReadOnlyField(field);
+                  const fieldIsUnit = isUnitField(field, effectiveTable);
+                  const fieldIsAuto = isAutoPopulatedField(field);
+                  const cellIssue = validationReport.issuesByCell.get(cellIssueKey(recordId, fieldName));
+                  const resolvedUnit = fieldIsUnit
+                    ? resolveOrgUnit(cellVal, resolvedOrgUnits, field.hierarchy)
+                    : undefined;
 
                   const { minRow, maxRow, minCol, maxCol } = getSelectionBounds();
                   const colIdx = visibleFields.findIndex((f) => f.name === fieldName);
@@ -1330,10 +1483,10 @@ export function DataGrid({
                   const isBottomRightCorner = selected && isBottomEdge && isRightEdge;
 
                   const borderClasses = selected
-                    ? `${isTopEdge ? "border-t-2 border-t-blue-600 dark:border-t-blue-500" : ""} ${
-                        isBottomEdge ? "border-b-2 border-b-blue-600 dark:border-b-blue-500" : ""
-                      } ${isLeftEdge ? "border-l-2 border-l-blue-600 dark:border-l-blue-500" : ""} ${
-                        isRightEdge ? "border-r-2 border-r-blue-600 dark:border-r-blue-500" : ""
+                    ? `${isTopEdge ? "border-t-2 border-t-[var(--md-sys-color-primary)]" : ""} ${
+                        isBottomEdge ? "border-b-2 border-b-[var(--md-sys-color-primary)]" : ""
+                      } ${isLeftEdge ? "border-l-2 border-l-[var(--md-sys-color-primary)]" : ""} ${
+                        isRightEdge ? "border-r-2 border-r-[var(--md-sys-color-primary)]" : ""
                       }`
                     : "";
 
@@ -1346,6 +1499,9 @@ export function DataGrid({
                       data-focused={isFocus ? "true" : "false"}
                       data-selected={selected ? "true" : "false"}
                       data-editing={isCellEditing ? "true" : "false"}
+                      data-invalid={cellIssue ? "true" : undefined}
+                      aria-invalid={cellIssue ? "true" : undefined}
+                      title={cellIssue ? cellIssue.message : undefined}
                       onMouseDown={(e) => {
                         if (e.button !== 0) return;
                         const targetTag = (e.target as HTMLElement).tagName.toLowerCase();
@@ -1374,17 +1530,23 @@ export function DataGrid({
                       onKeyDown={(e) =>
                         handleCellKeyDown(e, recordId, field, cellVal)
                       }
-                      className={`relative border-r border-slate-200/60 dark:border-slate-800/60 last:border-r-0 outline-none transition-shadow ${densityClass} ${
+                      className={`relative border-r border-[var(--md-sys-color-outline-variant)]/30 last:border-r-0 outline-none transition-shadow ${densityClass} ${
                         isFocus
-                          ? "ring-2 ring-blue-500 ring-inset z-10 bg-blue-50/20 dark:bg-blue-950/20"
+                          ? cellIssue
+                            ? "ring-2 ring-[var(--md-sys-color-bad)] ring-inset z-10 bg-[var(--md-sys-color-bad-container)]/40"
+                            : "ring-2 ring-[var(--md-sys-color-primary)] ring-inset z-10 bg-[var(--md-sys-color-primary-container)]/25"
                           : selected
-                          ? "bg-blue-100/50 dark:bg-blue-900/30"
+                          ? "bg-[var(--md-sys-color-primary-container)]/40"
+                          : cellIssue
+                          ? cellIssue.severity === "error"
+                            ? "bg-[var(--md-sys-color-bad-container)]/35 ring-1 ring-inset ring-[var(--md-sys-color-bad)]/50"
+                            : "bg-[var(--md-sys-color-warn-container)]/35 ring-1 ring-inset ring-[var(--md-sys-color-warn)]/50"
                           : ""
                       } ${borderClasses}`}
                     >
                       {cellIdx === 0 && updated && <span className="sr-only">Updated by someone else</span>}
                       {isCellEditing && changedUnderEdit?.recordId === recordId && changedUnderEdit.fieldName === fieldName && (
-                        <span role="status" className="block mb-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                        <span role="status" className="block mb-0.5 text-[10px] font-semibold text-[var(--md-sys-color-warn)]">
                           Changed by someone else
                         </span>
                       )}
@@ -1407,7 +1569,7 @@ export function DataGrid({
                               ]);
                               onPatch(recordId, field.name, newVal, batchId);
                             }}
-                            className="rounded text-blue-600 cursor-pointer h-4 w-4"
+                            className="rounded accent-[var(--md-sys-color-primary)] cursor-pointer h-4 w-4"
                           />
                         </div>
                       ) : field.field_type === "Rating" ? (
@@ -1439,8 +1601,8 @@ export function DataGrid({
                               }}
                               className={`text-sm cursor-pointer transition-colors ${
                                 star <= Number(cellVal || 0)
-                                  ? "text-amber-400 hover:text-amber-500"
-                                  : "text-slate-300 dark:text-slate-600 hover:text-amber-300"
+                                  ? "text-amber-500 hover:text-amber-600"
+                                  : "text-[var(--md-sys-color-outline-variant)] hover:text-amber-400"
                               }`}
                               aria-label={`Rate ${star}`}
                             >
@@ -1465,7 +1627,7 @@ export function DataGrid({
                           onBlur={() => {
                             setIsEditing(false);
                           }}
-                          className="w-full px-1.5 py-0.5 text-xs rounded border border-blue-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none"
+                          className="w-full px-2 py-0.5 text-xs rounded-lg border border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] focus:outline-none"
                         >
                           <option value="">Select...</option>
                           {(field.select_options || []).map((rawOpt) => {
@@ -1480,11 +1642,11 @@ export function DataGrid({
                       ) : field.field_type === "MultiSelect" && isCellEditing && multiSelectOpen ? (
                         /* MultiSelect Popover */
                         <div className="relative">
-                          <div className="text-slate-800 dark:text-slate-200">
+                          <div className="text-[var(--md-sys-color-on-surface)]">
                             {(formatCell?.(field, cellVal) ?? formatDisplayValue(field, cellVal, tables))}
                           </div>
-                          <div className="absolute z-30 top-full left-0 mt-1 min-w-[180px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl p-2.5 flex flex-col gap-1.5">
-                            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 pb-1 border-b border-slate-100 dark:border-slate-700">
+                          <div className="absolute z-30 top-full left-0 mt-1.5 min-w-[190px] bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/60 rounded-2xl shadow-[var(--md-sys-elevation-3)] p-3 flex flex-col gap-1.5">
+                            <div className="text-[11px] font-semibold text-[var(--md-sys-color-on-surface-variant)] pb-1.5 border-b border-[var(--md-sys-color-outline-variant)]/40">
                               {field.label}
                             </div>
                             {(field.select_options || []).map((rawOpt) => {
@@ -1493,7 +1655,7 @@ export function DataGrid({
                               return (
                                 <label
                                   key={opt.id}
-                                  className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700/50 p-1 rounded"
+                                  className="flex items-center gap-2 text-xs text-[var(--md-sys-color-on-surface)] cursor-pointer hover:bg-[var(--md-sys-state-hover)] p-1.5 rounded-lg"
                                 >
                                   <input
                                     type="checkbox"
@@ -1507,13 +1669,13 @@ export function DataGrid({
                                         );
                                       }
                                     }}
-                                    className="rounded text-blue-600"
+                                    className="rounded accent-[var(--md-sys-color-primary)]"
                                   />
                                   <span>{opt.label}</span>
                                 </label>
                               );
                             })}
-                            <div className="pt-2 border-t border-slate-100 dark:border-slate-700 flex justify-end">
+                            <div className="pt-2 border-t border-[var(--md-sys-color-outline-variant)]/40 flex justify-end">
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1529,13 +1691,47 @@ export function DataGrid({
                                   ]);
                                   onPatch(recordId, field.name, draftMultiSelect, batchId);
                                 }}
-                                className="px-2.5 py-1 text-xs font-semibold bg-blue-600 text-white rounded hover:bg-blue-700 cursor-pointer shadow-xs"
+                                className="m3-btn-filled !py-1 !px-3 !text-xs cursor-pointer"
                               >
                                 Done
                               </button>
                             </div>
                           </div>
                         </div>
+                      ) : fieldIsUnit && isCellEditing && !readOnly ? (
+                        /* Governed Unit Picker Editing */
+                        <UnitPicker
+                          compact
+                          autoFocus
+                          label={field.label}
+                          value={editValue}
+                          units={resolvedOrgUnits}
+                          hierarchy={field.hierarchy}
+                          defaultUnitId={effectiveTable.default_unit_id}
+                          required={Boolean(
+                            field.required ||
+                              (effectiveTable.unit_field === field.name && effectiveTable.unit_required)
+                          )}
+                          error={cellIssue?.message}
+                          onChange={(nextVal) => {
+                            setEditValue(nextVal);
+                            const matched = resolveOrgUnit(nextVal, resolvedOrgUnits, field.hierarchy);
+                            if (matched || nextVal === "") {
+                              commitEdit(recordId, field, matched ? matched.id : "");
+                              setIsEditing(false);
+                            }
+                          }}
+                          onBlur={() => {
+                            if (!isCancellingRef.current) {
+                              commitEdit(recordId, field, editValue);
+                            }
+                            setIsEditing(false);
+                          }}
+                          onEscape={() => {
+                            isCancellingRef.current = true;
+                            setIsEditing(false);
+                          }}
+                        />
                       ) : isCellEditing && !readOnly ? (
                         /* Text, Email, Phone, Url, Number, Currency, Percent, Date */
                         <input
@@ -1554,7 +1750,7 @@ export function DataGrid({
                             }
                             setIsEditing(false);
                           }}
-                          className="w-full px-1.5 py-0.5 text-xs rounded border border-blue-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none"
+                          className="w-full px-2 py-0.5 text-xs rounded-lg border border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] focus:outline-none"
                         />
                       ) : appSlug && isLinkCell(field) ? (
                         (() => {
@@ -1621,7 +1817,7 @@ export function DataGrid({
                                       <span
                                         key={id}
                                         data-testid={`link-pill-${recordId}-${id}`}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-purple-50 dark:bg-purple-950/70 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 shadow-2xs"
+                                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)]"
                                       >
                                         <span className="text-[10px]">🔗</span>
                                         <span>{label}</span>
@@ -1629,7 +1825,7 @@ export function DataGrid({
                                     );
                                   })
                                 ) : (
-                                  <span className="text-slate-400 text-xs italic">Empty link</span>
+                                  <span className="text-[var(--md-sys-color-on-surface-variant)] text-xs italic">Empty link</span>
                                 )}
 
                                 <button
@@ -1641,7 +1837,7 @@ export function DataGrid({
                                       isPickerOpen ? null : { recordId, fieldName: field.name }
                                     );
                                   }}
-                                  className="p-1 rounded text-purple-600 dark:text-purple-400 hover:bg-purple-100 dark:hover:bg-purple-900/50 text-xs font-bold cursor-pointer"
+                                  className="px-1.5 py-0.5 rounded-full text-[var(--md-sys-color-tertiary)] hover:bg-[var(--md-sys-color-tertiary-container)]/60 text-xs font-bold cursor-pointer transition-colors"
                                   title="Add or edit linked records"
                                 >
                                   +
@@ -1650,22 +1846,22 @@ export function DataGrid({
                                 {isPickerOpen && (
                                   <div
                                     data-testid={`link-record-picker-${recordId}-${field.name}`}
-                                    className="absolute z-50 left-0 top-full mt-1 min-w-[200px] max-w-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl p-2.5 space-y-2 text-xs"
+                                    className="absolute z-50 left-0 top-full mt-1.5 min-w-[210px] max-w-xs bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/60 rounded-2xl shadow-[var(--md-sys-elevation-3)] p-3 space-y-2 text-xs"
                                     onClick={(e) => e.stopPropagation()}
                                   >
-                                    <div className="font-semibold text-slate-700 dark:text-slate-200 border-b border-slate-100 dark:border-slate-700 pb-1 flex items-center justify-between">
+                                    <div className="font-semibold text-[var(--md-sys-color-on-surface)] border-b border-[var(--md-sys-color-outline-variant)]/40 pb-1.5 flex items-center justify-between">
                                       <span>Link to {targetTable?.name || "Record"}</span>
                                       <button
                                         type="button"
                                         onClick={() => setActiveLinkPicker(null)}
-                                        className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                                        className="text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] cursor-pointer"
                                       >
                                         ✕
                                       </button>
                                     </div>
 
                                     {field.link_filter && (
-                                      <div className="text-[10px] text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/40 p-1 rounded font-mono">
+                                      <div className="text-[10px] text-[var(--md-sys-color-on-tertiary-container)] bg-[var(--md-sys-color-tertiary-container)]/60 px-2 py-1 rounded-lg font-mono">
                                         Filter: {field.link_filter.field} {field.link_filter.operator} &quot;{field.link_filter.value}&quot;
                                       </div>
                                     )}
@@ -1701,19 +1897,19 @@ export function DataGrid({
                                               ]);
                                               onPatch(recordId, field.name, patchVal, batchId);
                                             }}
-                                            className={`w-full text-left px-2 py-1.5 rounded flex items-center justify-between cursor-pointer transition-colors ${
+                                            className={`w-full text-left px-2.5 py-1.5 rounded-xl flex items-center justify-between cursor-pointer transition-colors ${
                                               isLinked
-                                                ? "bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 font-semibold"
-                                                : "hover:bg-slate-50 dark:hover:bg-slate-700/50 text-slate-700 dark:text-slate-300"
+                                                ? "bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)] font-semibold"
+                                                : "hover:bg-[var(--md-sys-state-hover)] text-[var(--md-sys-color-on-surface)]"
                                             }`}
                                           >
                                             <span className="truncate">{trLabel}</span>
-                                            {isLinked && <span className="text-purple-600 text-xs">✓</span>}
+                                            {isLinked && <span className="text-[var(--md-sys-color-tertiary)] text-xs">✓</span>}
                                           </button>
                                         );
                                       })}
                                       {filteredCandidates.length === 0 && (
-                                        <div className="text-slate-400 text-center py-2 text-[11px]">
+                                        <div className="text-[var(--md-sys-color-on-surface-variant)] text-center py-2 text-[11px]">
                                           No records match filter
                                         </div>
                                       )}
@@ -1730,7 +1926,7 @@ export function DataGrid({
                         <GridButton appSlug={appSlug} recordId={String(recordId)} field={field.name} label={field.label} />
                       ) : (
                         /* Non-editing display */
-                        <div className="flex items-center justify-between text-slate-800 dark:text-slate-200 min-h-[1.25rem]">
+                        <div className="flex items-center justify-between gap-1.5 text-[var(--md-sys-color-on-surface)] min-h-[1.25rem]">
                           {field.field_type === "MultiSelect" && cellVal !== null && cellVal !== undefined && cellVal !== "" ? (
                             <span className="flex flex-wrap gap-1">
                               {(formatCell?.(field, cellVal) ?? formatDisplayValue(field, cellVal, tables))
@@ -1738,11 +1934,18 @@ export function DataGrid({
                                 .map((label) => (
                                   <span
                                     key={label}
-                                    className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200"
+                                    className="px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]"
                                   >
                                     {label}
                                   </span>
                                 ))}
+                            </span>
+                          ) : fieldIsUnit && resolvedUnit ? (
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              <span className="truncate font-medium">{resolvedUnit.name}</span>
+                              <span className="shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-[var(--md-sys-color-info-container)] text-[var(--md-sys-color-on-info-container)]">
+                                {resolvedUnit.code}
+                              </span>
                             </span>
                           ) : (
                           <span
@@ -1750,21 +1953,89 @@ export function DataGrid({
                               field.field_type === "Number" ||
                               field.field_type === "Currency" ||
                               field.field_type === "Percent"
-                                ? "font-mono font-medium text-emerald-600 dark:text-emerald-400"
+                                ? "font-mono font-medium text-[var(--md-sys-color-ok)]"
                                 : readOnly
-                                ? "text-slate-600 dark:text-slate-400 font-mono"
+                                ? "text-[var(--md-sys-color-on-surface-variant)] font-mono"
                                 : ""
                             }`}
                           >
                             {(formatCell?.(field, cellVal) ?? formatDisplayValue(field, cellVal, tables))}
                           </span>
                           )}
+                          <div className="flex items-center gap-1 shrink-0">
+                            {fieldIsAuto && cellVal !== null && cellVal !== undefined && cellVal !== "" && (
+                              <span
+                                className="text-[9px] px-1.5 py-0.5 rounded-full bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                                title={`Auto-populated (${field.field_type})`}
+                              >
+                                Auto
+                              </span>
+                            )}
+                            {cellIssue && (
+                              <span
+                                role="img"
+                                aria-label={cellIssue.message}
+                                title={cellIssue.message}
+                                className={`inline-flex items-center justify-center text-[11px] font-bold ${
+                                  cellIssue.severity === "error"
+                                    ? "text-[var(--md-sys-color-bad)]"
+                                    : "text-[var(--md-sys-color-warn)]"
+                                }`}
+                              >
+                                ⚠
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      {cellIssue && isFocus && !isCellEditing && (
+                        <div
+                          role="status"
+                          data-testid={`cell-issue-popover-${recordId}-${fieldName}`}
+                          onClick={(e) => e.stopPropagation()}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          className="absolute z-40 left-0 top-full mt-1 min-w-[230px] max-w-xs rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-lowest)] shadow-[var(--md-sys-elevation-3)] p-2.5 space-y-2 text-[11px]"
+                        >
+                          <div
+                            className={`flex items-start gap-1.5 font-medium ${
+                              cellIssue.severity === "error"
+                                ? "text-[var(--md-sys-color-bad)]"
+                                : "text-[var(--md-sys-color-warn)]"
+                            }`}
+                          >
+                            <span aria-hidden="true">⚠</span>
+                            <span>{cellIssue.message}</span>
+                          </div>
+                          {cellIssue.suggestions && cellIssue.suggestions.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-1 border-t border-[var(--md-sys-color-outline-variant)]/40">
+                              {cellIssue.suggestions.map((unit) => (
+                                <button
+                                  key={unit.id}
+                                  type="button"
+                                  onClick={() => {
+                                    const batchId = pushUndoGesture([
+                                      {
+                                        recordId,
+                                        fieldName: field.name,
+                                        oldValue: cellVal,
+                                        newValue: unit.id,
+                                      },
+                                    ]);
+                                    onPatch(recordId, field.name, unit.id, batchId);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] hover:brightness-95 font-medium cursor-pointer"
+                                >
+                                  <span>Use {unit.name} ({unit.code})</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
                       {isBottomRightCorner && (
                         <div
                           data-testid="grid-fill-handle"
-                          className="absolute -bottom-1 -right-1 w-2 h-2 bg-blue-600 dark:bg-blue-400 border border-white dark:border-slate-900 z-20 cursor-crosshair shadow-2xs"
+                          className="absolute -bottom-1 -right-1 w-2 h-2 rounded-xs bg-[var(--md-sys-color-primary)] border border-[var(--md-sys-color-surface-container-lowest)] z-20 cursor-crosshair"
                         />
                       )}
                     </td>
@@ -1778,7 +2049,7 @@ export function DataGrid({
         {/* Footer Summary Row */}
         {visibleFields.some((f) => columnSummaries[f.name]) && (
         <tfoot>
-          <tr className="bg-slate-100/80 dark:bg-slate-800/80 font-mono text-[11px] text-slate-600 dark:text-slate-300 border-t border-slate-200 dark:border-slate-800">
+          <tr className="bg-[var(--md-sys-color-surface-container-low)] font-mono text-[11px] text-[var(--md-sys-color-on-surface-variant)] border-t border-[var(--md-sys-color-outline-variant)]/50">
             {leadingColumn && <td />}
             {onOpenRecord && <td />}
             {visibleFields.map((field) => {
@@ -1787,12 +2058,12 @@ export function DataGrid({
                 <td
                   key={field.name}
                   data-testid={`summary-${field.name}`}
-                  className="py-2.5 px-3 border-r border-slate-200/60 dark:border-slate-800/60 last:border-r-0 font-medium"
+                  className="py-2.5 px-3.5 border-r border-[var(--md-sys-color-outline-variant)]/30 last:border-r-0 font-medium"
                 >
                   {summaryText ? (
-                    <span>{summaryText}</span>
+                    <span className="text-[var(--md-sys-color-on-surface)]">{summaryText}</span>
                   ) : (
-                    <span className="text-slate-400">—</span>
+                    <span className="text-[var(--md-sys-color-outline)]">—</span>
                   )}
                 </td>
               );
@@ -1809,12 +2080,12 @@ export function DataGrid({
         return (
           <div
             data-testid="selection-status-badge"
-            className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 dark:bg-slate-100 text-white dark:text-slate-900 px-3.5 py-1.5 rounded-lg shadow-xl border border-slate-700/60 dark:border-slate-300 flex items-center gap-2.5 text-xs font-medium backdrop-blur-xs select-none animate-fade-in"
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 bg-[var(--md-sys-color-on-surface)] text-[var(--md-sys-color-surface)] px-4 py-2 rounded-full shadow-[var(--md-sys-elevation-3)] flex items-center gap-3 text-xs font-medium select-none"
           >
             <span>
               {maxRow - minRow + 1} × {maxCol - minCol + 1} cells selected ({totalSelected})
             </span>
-            <div className="h-3.5 w-px bg-slate-700 dark:bg-slate-300" />
+            <div className="h-3.5 w-px bg-[var(--md-sys-color-outline)]/40" />
             <button
               type="button"
               data-testid="grid-bulk-copy-btn"
@@ -1822,7 +2093,7 @@ export function DataGrid({
                 e.stopPropagation();
                 handleCopy();
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer transition-colors shadow-2xs text-xs"
+              className="m3-btn-filled !py-1 !px-3 !text-xs cursor-pointer"
               title="Copy selected cells as TSV (Ctrl+C)"
             >
               📋 Copy (Ctrl+C)
@@ -1834,7 +2105,7 @@ export function DataGrid({
                 e.stopPropagation();
                 handleClear();
               }}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 dark:bg-slate-200 hover:bg-slate-700 dark:hover:bg-slate-300 text-slate-300 dark:text-slate-700 font-medium cursor-pointer transition-colors text-xs"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--md-sys-color-surface)]/15 hover:bg-[var(--md-sys-color-surface)]/25 font-medium cursor-pointer transition-colors text-xs"
               title="Clear values (Delete)"
             >
               ✕ Clear
@@ -1845,9 +2116,9 @@ export function DataGrid({
       {copyToast && (
         <div
           data-testid="grid-copy-toast"
-          className="fixed top-16 right-6 z-50 bg-slate-900 text-white px-3.5 py-2 rounded-lg text-xs font-semibold shadow-xl border border-slate-700 flex items-center gap-2 animate-fade-in"
+          className="fixed top-16 right-6 z-50 bg-[var(--md-sys-color-on-surface)] text-[var(--md-sys-color-surface)] px-4 py-2.5 rounded-full text-xs font-medium shadow-[var(--md-sys-elevation-3)] flex items-center gap-2"
         >
-          <span className="text-emerald-400">✓</span>
+          <span className="text-[var(--md-sys-color-ok)]">✓</span>
           <span>{copyToast}</span>
         </div>
       )}

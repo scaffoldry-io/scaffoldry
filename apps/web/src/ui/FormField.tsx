@@ -30,28 +30,36 @@ export function FormField({
     <div className="space-y-1.5">
       <label
         htmlFor={id}
-        className="block text-sm font-medium text-gray-700 dark:text-gray-300"
+        className="block text-sm font-medium text-[var(--md-sys-color-on-surface)]"
       >
         {label}
         {required && (
-          <span className="text-red-500 ml-1" aria-hidden="true">
+          <span className="text-[var(--md-sys-color-bad)] ml-1" aria-hidden="true">
             *
           </span>
         )}
       </label>
       {hint && (
-        <p id={hintId} className="text-xs text-gray-500 dark:text-gray-400">
+        <p id={hintId} className="text-xs text-[var(--md-sys-color-on-surface-variant)]">
           {hint}
         </p>
       )}
-      {children({
-        id,
-        "aria-describedby": describedBy,
-        "aria-invalid": Boolean(error),
-        required,
-      })}
+      <div
+        className={`[&_input]:rounded-xl [&_select]:rounded-xl [&_textarea]:rounded-xl [&_input]:border-[var(--md-sys-color-outline)] [&_select]:border-[var(--md-sys-color-outline)] [&_textarea]:border-[var(--md-sys-color-outline)] [&_input]:focus:border-[var(--md-sys-color-primary)] [&_select]:focus:border-[var(--md-sys-color-primary)] [&_textarea]:focus:border-[var(--md-sys-color-primary)] ${
+          error
+            ? "[&_input]:border-[var(--md-sys-color-bad)] [&_select]:border-[var(--md-sys-color-bad)] [&_textarea]:border-[var(--md-sys-color-bad)]"
+            : ""
+        }`}
+      >
+        {children({
+          id,
+          "aria-describedby": describedBy,
+          "aria-invalid": Boolean(error),
+          required,
+        })}
+      </div>
       {error && (
-        <p id={errorId} className="text-xs font-medium text-red-600 dark:text-red-400">
+        <p id={errorId} className="text-xs font-medium text-[var(--md-sys-color-bad)]">
           {error}
         </p>
       )}

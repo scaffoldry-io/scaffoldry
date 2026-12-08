@@ -15,15 +15,15 @@ export function Banner({ kind, children, icon, label }: BannerProps) {
 
   const config = {
     info: {
-      bg: "bg-blue-50 dark:bg-blue-950/30 border-blue-200 dark:border-blue-900 text-blue-900 dark:text-blue-200",
+      bg: "bg-[var(--md-sys-color-info-container)] border-[var(--md-sys-color-info)]/25 text-[var(--md-sys-color-on-info-container)]",
       defaultIcon: "ℹ",
     },
     warning: {
-      bg: "bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200",
+      bg: "bg-[var(--md-sys-color-warn-container)] border-[var(--md-sys-color-warn)]/25 text-[var(--md-sys-color-on-warn-container)]",
       defaultIcon: "⚠",
     },
     error: {
-      bg: "bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-900 dark:text-red-200",
+      bg: "bg-[var(--md-sys-color-bad-container)] border-[var(--md-sys-color-bad)]/25 text-[var(--md-sys-color-on-bad-container)]",
       defaultIcon: "✕",
     },
   }[kind];
@@ -32,12 +32,12 @@ export function Banner({ kind, children, icon, label }: BannerProps) {
     <div
       role={role}
       aria-label={label}
-      className={`p-3.5 rounded-lg border flex items-start gap-3 text-sm ${config.bg}`}
+      className={`px-4 py-3.5 rounded-2xl border flex items-start gap-3 text-sm leading-relaxed ${config.bg}`}
     >
-      <span className="font-bold select-none" aria-hidden="true">
+      <span className="font-semibold select-none mt-0.5 shrink-0" aria-hidden="true">
         {icon || config.defaultIcon}
       </span>
-      <div className="flex-1">{children}</div>
+      <div className="flex-1 min-w-0">{children}</div>
     </div>
   );
 }
