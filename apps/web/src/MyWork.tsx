@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getAuthToken } from "./api";
+import { getAuthToken, type MyApp } from "./api";
 import { onMeEvent } from "./realtime";
 import { dueWords } from "./processWords";
+import { TodayHome } from "./TodayHome";
 
 // Workflows phase 5 and 6: My Work. One list of what the person is asked to do, in four tabs, with a review drawer that
 // moves through the list. `me/events` keeps the counts and the list current without a reload.
@@ -77,8 +78,10 @@ export const MyWorkNav: React.FC<{ active: boolean; expanded: boolean; onOpen: (
       type="button"
       aria-label={`My Work, ${count} open`}
       onClick={onOpen}
-      className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-        active ? "bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 font-semibold" : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+      className={`w-full flex items-center gap-3 px-3 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+        active
+          ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+          : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70 hover:text-[var(--md-sys-color-on-surface)]"
       }`}
     >
       <span className="text-sm shrink-0" aria-hidden="true">
@@ -87,14 +90,32 @@ export const MyWorkNav: React.FC<{ active: boolean; expanded: boolean; onOpen: (
       {expanded && (
         <span className="flex-1 text-left flex items-center justify-between truncate">
           <span className="truncate">My Work</span>
-          {count > 0 && <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 font-mono font-bold">{count}</span>}
+          {count > 0 && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] font-mono font-bold">
+              {count}
+            </span>
+          )}
         </span>
       )}
     </button>
   );
 };
 
-export const MyWork: React.FC<{ query?: string; navigate?: (path: string) => void }> = ({ query, navigate }) => {
+export interface MyWorkProps {
+  query?: string;
+  navigate?: (path: string) => void;
+  personName?: string;
+  quickApps?: MyApp[];
+  onOpenCommandPalette?: () => void;
+}
+
+export const MyWork: React.FC<MyWorkProps> = ({
+  query,
+  navigate,
+  personName,
+  quickApps = [],
+  onOpenCommandPalette,
+}) => {
   const params = useMemo(() => new URLSearchParams(query ?? (typeof window !== "undefined" ? window.location.search : "")), [query]);
   const [items, setItems] = useState<WorkItem[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -219,11 +240,26 @@ export const MyWork: React.FC<{ query?: string; navigate?: (path: string) => voi
   const apps = Array.from(new Set(items.map((w) => w.app_slug).filter(Boolean))) as string[];
   const delegators = Array.from(new Set(items.map((w) => w.acting_for).filter(Boolean))) as string[];
   const remaining = visible.length;
-  const field = "px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs";
+  const field =
+    "px-3 py-1.5 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] text-xs focus:outline-none focus:border-[var(--md-sys-color-primary)]";
 
   return (
-    <div data-testid="my-work" className="space-y-4">
-      <h1 className="text-lg font-bold text-slate-900 dark:text-white">My Work</h1>
+    <div data-testid="my-work" className="max-w-5xl mx-auto space-y-5">
+      {personName && (
+        <TodayHome
+          personName={personName}
+          pendingDecisions={Number(counts.decision) || 0}
+          openTasks={Number(counts.task) || 0}
+          quickApps={quickApps}
+          onOpenWork={() => setTab("decision")}
+          onOpenApp={(slug) => navigate?.(`/app/${slug}`)}
+          onOpenCommandPalette={() => onOpenCommandPalette?.()}
+        />
+      )}
+
+      <div className="space-y-1">
+        <h1 className="text-xl font-semibold text-[var(--md-sys-color-on-surface)] tracking-tight">My Work</h1>
+      </div>
       <div role="tablist" aria-label="My Work" className="flex flex-wrap gap-2">
         {TABS.map((t) => (
           <button
@@ -232,16 +268,20 @@ export const MyWork: React.FC<{ query?: string; navigate?: (path: string) => voi
             role="tab"
             aria-selected={tab === t.kind}
             onClick={() => setTab(t.kind)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${tab === t.kind ? "bg-blue-600 text-white" : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"}`}
+            className={`px-4 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+              tab === t.kind
+                ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold shadow-2xs"
+                : "bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]"
+            }`}
           >
             {`${t.label} (${counts[t.kind] ?? 0})`}
           </button>
         ))}
       </div>
 
-      <div className="flex flex-wrap items-end gap-2 text-xs">
-        <label className="flex flex-col">
-          <span className="text-slate-500">Workspace</span>
+      <div className="rounded-2xl bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/60 px-4 py-3 flex flex-wrap items-end gap-3 text-xs">
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">Workspace</span>
           <select aria-label="Workspace" value={workspace} onChange={(e) => setWorkspace(e.target.value)} className={field}>
             <option value="">All</option>
             {workspaces.map((w) => (
@@ -251,8 +291,8 @@ export const MyWork: React.FC<{ query?: string; navigate?: (path: string) => voi
             ))}
           </select>
         </label>
-        <label className="flex flex-col">
-          <span className="text-slate-500">App</span>
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">App</span>
           <select aria-label="App" value={app} onChange={(e) => setApp(e.target.value)} className={field}>
             <option value="">All</option>
             {apps.map((a) => (
@@ -263,8 +303,8 @@ export const MyWork: React.FC<{ query?: string; navigate?: (path: string) => voi
           </select>
         </label>
         {delegators.length > 0 && (
-          <label className="flex flex-col">
-            <span className="text-slate-500">Acting for</span>
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">Acting for</span>
             <select aria-label="Acting for" value={actingFor} onChange={(e) => setActingFor(e.target.value)} className={field}>
               <option value="">Anyone</option>
               {delegators.map((d) => (
@@ -275,18 +315,23 @@ export const MyWork: React.FC<{ query?: string; navigate?: (path: string) => voi
             </select>
           </label>
         )}
-        <label className="flex items-center gap-1">
+        <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/70 cursor-pointer">
           <input type="checkbox" checked={overdue} onChange={(e) => setOverdue(e.target.checked)} />
-          <span>Overdue only</span>
+          <span className="text-[var(--md-sys-color-on-surface)]">Overdue only</span>
         </label>
-        <label className="flex flex-col">
-          <span className="text-slate-500">Search by title</span>
+        <label className="flex flex-col gap-1 flex-1 min-w-[180px]">
+          <span className="text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">Search by title</span>
           <input aria-label="Search by title" value={search} onChange={(e) => setSearch(e.target.value)} className={field} />
         </label>
       </div>
 
-      <div data-testid="work-list" className="max-h-[60vh] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
-        {loaded && visible.length === 0 && <p className="p-6 text-center text-xs text-slate-500">Nothing is waiting on you.</p>}
+      <div
+        data-testid="work-list"
+        className="m3-card rounded-2xl max-h-[60vh] overflow-y-auto divide-y divide-[var(--md-sys-color-outline-variant)]/50 bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/70"
+      >
+        {loaded && visible.length === 0 && (
+          <p className="p-8 text-center text-xs text-[var(--md-sys-color-on-surface-variant)]">Nothing is waiting on you.</p>
+        )}
         {visible.map((w) => {
           const due = dueOf(w);
           const late = isOverdue(w);
@@ -305,17 +350,17 @@ export const MyWork: React.FC<{ query?: string; navigate?: (path: string) => voi
               onKeyDown={(e) => {
                 if (e.key === "Enter") setOpenId(w.id);
               }}
-              className="p-3 text-xs grid grid-cols-1 md:grid-cols-4 gap-1 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40 focus:outline-2 focus:outline-blue-500"
+              className="px-4 py-3.5 text-xs grid grid-cols-1 md:grid-cols-4 gap-2 items-center cursor-pointer hover:bg-[var(--md-sys-color-surface-container-low)] transition-colors focus:outline-2 focus:outline-[var(--md-sys-color-primary)]"
             >
-              <span className="font-semibold text-slate-900 dark:text-white">{w.title}</span>
-              <span className="text-slate-500">
+              <span className="font-semibold text-[var(--md-sys-color-on-surface)]">{w.title}</span>
+              <span className="text-[var(--md-sys-color-on-surface-variant)]">
                 {w.app_slug ?? ""} · {w.workspace_id ?? ""}
               </span>
-              <span className={late ? "font-semibold text-rose-700 dark:text-rose-300" : "text-slate-600 dark:text-slate-300"}>
+              <span className={late ? "font-semibold text-[var(--md-sys-color-bad)]" : "text-[var(--md-sys-color-on-surface-variant)]"}>
                 {late && <span aria-hidden="true">⚠ </span>}
                 {due}
               </span>
-              <span>{acting}</span>
+              <span className="text-[var(--md-sys-color-on-surface-variant)]">{acting}</span>
             </div>
           );
         })}
@@ -331,11 +376,13 @@ export const MyWork: React.FC<{ query?: string; navigate?: (path: string) => voi
           onKeyDown={(e) => {
             if (e.key === "Escape") close(open.id);
           }}
-          className="fixed inset-y-0 right-0 w-full max-w-md bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 p-5 space-y-3 overflow-y-auto shadow-xl text-xs"
+          className="fixed inset-y-0 right-0 z-50 w-full max-w-md rounded-l-3xl bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] border-l border-[var(--md-sys-color-outline-variant)] p-6 space-y-4 overflow-y-auto shadow-[var(--md-sys-elevation-3)] text-xs"
         >
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">{open.title}</h2>
-            <span className="text-slate-500">{`${remaining} remaining`}</span>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[var(--md-sys-color-on-surface)]">{open.title}</h2>
+            <span className="px-2.5 py-0.5 rounded-full bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] font-medium">
+              {`${remaining} remaining`}
+            </span>
           </div>
           {detail?.prompt && <p className="font-medium text-slate-800 dark:text-slate-200">{detail.prompt}</p>}
           {detail?.show && Object.keys(detail.show).length > 0 && (

@@ -10,13 +10,14 @@ import { WorkspaceSettingsModal } from "./WorkspaceSettingsModal";
 import { apiClient, getAuthToken, setAuthToken, type MyApp, type ProposalRow, type ProposalTrial } from "./api";
 import { MyApps } from "./MyApps";
 import { Policies } from "./library/Policies";
-import { Banner, BackgroundWork, Skeleton, PreviewBanner, Toast, ViewAsBanner } from "./ui";
+import { Banner, BackgroundWork, CommandPalette, Skeleton, PreviewBanner, Toast, ViewAsBanner, type CommandPaletteItem } from "./ui";
 import { AppManifest, Collaborator, FieldSpec, Persona, PublishedDataset, RegisteredApp, Workspace, WorkflowAutomationRule, LedgerEntryItem, OrganizationNode } from "./types";
 
 const AppBuilder = lazy(() => import("./AppBuilder").then((m) => ({ default: m.AppBuilder })));
 const PublishedAppView = lazy(() => import("./PublishedAppView").then((m) => ({ default: m.PublishedAppView })));
 const StandaloneIntakeForm = lazy(() => import("./StandaloneIntakeForm").then((m) => ({ default: m.StandaloneIntakeForm })));
 import { AdminConsole } from "./admin/AdminConsole";
+import { ADMIN_HUBS, getHubForTab, type AdminHubId, type AdminTab } from "./admin/adminHubs";
 import { MyWork, MyWorkNav } from "./MyWork";
 
 /** `/work`, with or without a query. Not `/workspace/...`, which starts with the same letters. */
@@ -659,7 +660,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
   };
 
   // Admin Tab State (when on /admin)
-  const [adminTab, setAdminTab] = useState<"overview" | "jobs" | "people" | "positions" | "access" | "authority" | "clients" | "holds" | "processes" | "secrets" | "outbound" | "connections" | "shares" | "guests" | "flows" | "governance" | "content" | "webhooks" | "library" | "workspaces" | "org" | "policy" | "ledger" | "security" | "impersonation" | "settings">(() => {
+  const [adminTab, setAdminTab] = useState<AdminTab>(() => {
     if (typeof window !== "undefined") {
       const p = window.location.pathname;
       if (p === "/admin/jobs") return "jobs";
@@ -691,6 +692,19 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
     return "overview";
   });
   const [ledger, setLedger] = useState<LedgerEntryItem[]>(INITIAL_LEDGER);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [collapsedHubs, setCollapsedHubs] = useState<Record<AdminHubId, boolean>>({
+    overview: false,
+    people_access: false,
+    data_governance: false,
+    policies_processes: false,
+    platform: false,
+  });
+
+  useEffect(() => {
+    const activeHub = getHubForTab(adminTab);
+    setCollapsedHubs((prev) => (prev[activeHub.id] ? { ...prev, [activeHub.id]: false } : prev));
+  }, [adminTab]);
 
   // Theme State
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -1574,6 +1588,121 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
     showToast(`Configured new application linked to ${dataset.name}`);
   };
 
+  // Global Cmd+K / Ctrl+K shortcut for CommandPalette
+  useEffect(() => {
+    if (!authToken) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [authToken]);
+
+  const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
+    const items: CommandPaletteItem[] = [
+      {
+        id: "nav-work",
+        label: "Today / My Work",
+        subtitle: "Decisions, tasks, reviews, and items waiting on others",
+        group: "Workspace",
+        keywords: ["today", "inbox", "approvals", "tasks", "work"],
+        onSelect: () => {
+          setMainView("work");
+          navigateTo("/work");
+        },
+      },
+      {
+        id: "nav-my-apps",
+        label: "My Apps",
+        subtitle: "Every application you can open",
+        group: "Workspace",
+        keywords: ["apps", "pinned", "launcher"],
+        onSelect: () => {
+          setMainView("myapps");
+          navigateTo("/my-apps");
+        },
+      },
+      {
+        id: "nav-datasets",
+        label: "Datasets & Lattice",
+        subtitle: "Published institutional datasets",
+        group: "Workspace",
+        keywords: ["data", "tables", "lattice", "datasets"],
+        onSelect: () => {
+          setMainView("datasets");
+          navigateTo("/datasets");
+        },
+      },
+      {
+        id: "nav-policies",
+        label: "Policies",
+        subtitle: "Rules your institution has published",
+        group: "Workspace",
+        keywords: ["rules", "policy", "standards"],
+        onSelect: () => {
+          setMainView("policies");
+          navigateTo("/policies");
+        },
+      },
+      {
+        id: "nav-all-workspaces",
+        label: "All Campus Workspaces",
+        subtitle: "Browse workspaces across the institution",
+        group: "Workspace",
+        keywords: ["home", "workspaces", "campus"],
+        onSelect: () => {
+          setActiveWorkspaceId("all");
+          setMainView("workspaces");
+          navigateTo("/");
+        },
+      },
+    ];
+
+    const appSource = myApps.length > 0
+      ? myApps.map((a) => ({ slug: a.slug, title: a.title, subtitle: a.department || "Application" }))
+      : apps.map((a) => ({ slug: a.slug, title: a.title, subtitle: a.department || "Application" }));
+
+    for (const app of appSource) {
+      items.push({
+        id: `app-${app.slug}`,
+        label: app.title,
+        subtitle: app.subtitle,
+        group: "My Apps",
+        keywords: [app.slug, "app", "open"],
+        onSelect: () => navigateTo(`/app/${app.slug}`),
+      });
+    }
+
+    const canSeeAdmin =
+      activePersona.isAdmin ||
+      activePersona.affiliation === "central_admin" ||
+      activePersona.affiliation === "compliance";
+
+    if (canSeeAdmin) {
+      for (const hub of ADMIN_HUBS) {
+        for (const tab of hub.tabs) {
+          if (tab.centralAdminOnly && activePersona.affiliation !== "central_admin") continue;
+          items.push({
+            id: `admin-${tab.id}`,
+            label: tab.label,
+            subtitle: hub.description,
+            group: `Admin · ${hub.label}`,
+            keywords: ["admin", hub.label, ...(tab.keywords ?? [])],
+            onSelect: () => {
+              setAdminTab(tab.id);
+              navigateTo(tab.path);
+            },
+          });
+        }
+      }
+    }
+
+    return items;
+  }, [myApps, apps, activePersona]);
+
   // Dedicated Full-Page App Builder Route (/builder/:slug)
   if (isBuilderPath) {
     const slug = builderSlug || apps[0]?.slug;
@@ -1747,20 +1876,24 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
 
   if (!authToken) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-100 dark:bg-slate-950 p-4 font-sans">
-        <div className="max-w-md w-full bg-white dark:bg-slate-900 rounded-xl shadow-xl border border-slate-200 dark:border-slate-800 p-6 space-y-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-lg">
+      <div className="min-h-screen flex items-center justify-center bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-on-surface)] p-6 font-sans">
+        <div className="max-w-md w-full rounded-3xl bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/80 shadow-[var(--md-sys-elevation-2)] p-8 space-y-6">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-2xl bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] flex items-center justify-center font-bold text-lg shadow-2xs">
               S
             </div>
             <div>
-              <h1 className="text-base font-bold text-slate-900 dark:text-white">Sign in to Scaffoldry</h1>
-              <p className="text-xs text-slate-500">Paste your authoritative token</p>
+              <h1 className="text-lg font-semibold text-[var(--md-sys-color-on-surface)] tracking-tight">
+                Sign in to Scaffoldry
+              </h1>
+              <p className="text-xs text-[var(--md-sys-color-on-surface-variant)] mt-0.5">
+                Paste your institutional access token to continue
+              </p>
             </div>
           </div>
           <form onSubmit={handleTokenSignIn} className="space-y-4">
-            <div>
-              <label htmlFor="token-sign-in" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <div className="space-y-1.5">
+              <label htmlFor="token-sign-in" className="block text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]">
                 Paste your token
               </label>
               <input
@@ -1770,16 +1903,18 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                 placeholder="Paste your token"
                 value={pasteToken}
                 onChange={(e) => setPasteToken(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
+                className="w-full px-3.5 py-2.5 border border-[var(--md-sys-color-outline)]/70 rounded-xl text-sm bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/70 font-mono focus:outline-none focus:border-[var(--md-sys-color-primary)] transition-colors"
               />
             </div>
             {signInError && (
-              <div className="text-xs text-red-600 dark:text-red-400 font-medium">{signInError}</div>
+              <div className="text-xs rounded-xl px-3 py-2 bg-[var(--md-sys-color-bad-container)] text-[var(--md-sys-color-on-bad-container)] font-medium">
+                {signInError}
+              </div>
             )}
             <button
               type="submit"
               data-testid="token-sign-in-submit"
-              className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
+              className="m3-btn-filled w-full py-2.5 text-sm font-medium cursor-pointer"
             >
               Sign In
             </button>
@@ -1790,7 +1925,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200">
+    <div className="min-h-screen bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-on-surface)] flex flex-col font-sans transition-colors duration-200">
       {/* Toast Notification */}
       {notificationToast && (
         <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2 px-4 py-3 rounded-lg shadow-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-sm font-medium border border-slate-700 animate-fade-in">
@@ -1855,13 +1990,13 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
       )}
 
       {/* TOP COMMAND BAR */}
-      <header className="sticky top-0 z-40 min-h-14 py-1 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 flex items-center justify-between shadow-xs">
+      <header className="sticky top-0 z-40 min-h-16 py-2 bg-[var(--md-sys-color-surface-container-low)] border-b border-[var(--md-sys-color-outline-variant)]/40 px-4 md:px-6 flex items-center justify-between gap-3">
         {/* Left: Brand & Workspace Selector */}
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={() => setNavRailExpanded(!navRailExpanded)}
-            className="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+            className="p-2 rounded-full hover:bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] transition-colors cursor-pointer"
             title="Toggle Navigation Menu"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1880,16 +2015,16 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                 alt="Scaffoldry"
                 className="h-7 w-auto object-contain shrink-0"
               />
-              <span className="font-extrabold text-base tracking-wider whitespace-nowrap text-slate-900 dark:text-white uppercase font-sans">
+              <span className="font-extrabold text-base tracking-wider whitespace-nowrap text-[var(--md-sys-color-on-surface)] uppercase font-sans">
                 SCAFFOLDRY
               </span>
             </button>
-            <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 hidden sm:block" />
-            <span className="text-xs font-semibold whitespace-nowrap text-slate-500 dark:text-slate-400 hidden xl:inline">
+            <div className="h-4 w-px bg-[var(--md-sys-color-outline-variant)]/70 hidden sm:block" />
+            <span className="text-xs font-medium whitespace-nowrap text-[var(--md-sys-color-on-surface-variant)] hidden xl:inline">
               Institutional Platform
             </span>
             {isAdminPath && (
-              <span className="hidden sm:inline-block text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/30">
+              <span className="hidden sm:inline-block text-[10px] font-mono font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)]">
                 /admin console
               </span>
             )}
@@ -1897,8 +2032,8 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
 
           {/* Active Workspace Switcher (When on workspace view) */}
           {!isAdminPath && (
-            <div className="hidden lg:flex items-center gap-2 ml-4">
-              <span className="text-xs text-slate-400">Workspace:</span>
+            <div className="hidden lg:flex items-center gap-2 ml-3">
+              <span className="text-xs text-[var(--md-sys-color-on-surface-variant)]">Workspace:</span>
               <select
                 data-testid="workspace-switcher-select"
                 value={activeWorkspaceId}
@@ -1911,7 +2046,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                     navigateTo(`/workspace/${val}`);
                   }
                 }}
-                className="text-xs font-medium bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md py-1 px-2.5 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
+                className="text-xs font-medium bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)] rounded-full py-1.5 px-3 text-[var(--md-sys-color-on-surface)] focus:outline-none focus:border-[var(--md-sys-color-primary)] cursor-pointer"
               >
                 {pinnedWorkspaces.length > 0 && (
                   <optgroup label="📌 Pinned Workspaces" data-testid="pinned-optgroup">
@@ -1939,34 +2074,47 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
           )}
         </div>
 
-        {/* Center: Search Bar */}
-        <div className="flex-1 max-w-md mx-4 hidden md:block">
-          <div className="relative">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search applications, fields, collaborators... (/)"
-              className="w-full pl-9 pr-8 py-1.5 text-xs rounded-lg bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-slate-900 transition-colors"
-            />
-            <svg
-              className="w-4 h-4 text-slate-400 absolute left-2.5 top-2 pointer-events-none"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-            </svg>
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="absolute right-2.5 top-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs"
-              >
-                ✕
-              </button>
-            )}
-          </div>
+        {/* Center: Quick Jump (⌘K) Pill & Inline Filter */}
+        <div className="flex-1 max-w-lg mx-3 hidden md:flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="command-palette-trigger"
+            onClick={() => setCommandPaletteOpen(true)}
+            aria-label="Quick jump (Command K)"
+            className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-full bg-[var(--md-sys-color-surface-container-lowest)] hover:bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)]/80 text-xs text-[var(--md-sys-color-on-surface-variant)] transition-colors cursor-pointer shrink-0 min-w-[190px]"
+          >
+            <span className="flex items-center gap-2 truncate">
+              <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+              <span>Quick jump...</span>
+            </span>
+            <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface-variant)]">
+              ⌘K
+            </kbd>
+          </button>
+
+          {!isAdminPath && (
+            <div className="relative flex-1 min-w-0">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter workspace apps..."
+                className="w-full pl-3.5 pr-7 py-2 text-xs rounded-full bg-[var(--md-sys-color-surface-container)]/70 border border-[var(--md-sys-color-outline-variant)]/60 text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/80 focus:outline-none focus:border-[var(--md-sys-color-primary)] focus:bg-[var(--md-sys-color-surface-container-lowest)] transition-colors"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Clear filter"
+                  className="absolute right-2.5 top-2 text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] text-xs cursor-pointer"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Right: Actions, Theme & User Badge */}
@@ -1977,7 +2125,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
             <button
               type="button"
               onClick={handleCreateNewApp}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer transition-colors"
+              className="hidden sm:inline-flex m3-btn-filled px-3.5 py-1.5 text-xs font-medium cursor-pointer"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4" />
@@ -1989,7 +2137,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
             <button
               type="button"
               onClick={() => setTemplatesOpen(true)}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-blue-600 text-blue-700 dark:text-blue-300 cursor-pointer"
+              className="hidden sm:inline-flex m3-btn-outlined px-3.5 py-1.5 text-xs font-medium cursor-pointer"
             >
               From a template
             </button>
@@ -2000,7 +2148,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
           <button
             type="button"
             onClick={() => setDarkMode(!darkMode)}
-            className="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+            className="p-2 rounded-full hover:bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] transition-colors cursor-pointer"
             title={darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
           >
             {darkMode ? (
@@ -2012,7 +2160,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                 />
               </svg>
             ) : (
-              <svg className="w-4 h-4 text-slate-600" fill="currentColor" viewBox="0 0 20 20">
+              <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
                 <path d="M17.293 13.293A8 8 0 016.707 2.707a8.001 8.001 0 1010.586 10.586z" />
               </svg>
             )}
@@ -2023,27 +2171,27 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
             <button
               type="button"
               onClick={() => setUserMenuOpen(!userMenuOpen)}
-              className="flex items-center gap-2 p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800/80 cursor-pointer transition-colors"
+              className="flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-full bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/70 hover:bg-[var(--md-sys-color-surface-container)] cursor-pointer transition-colors"
               title="User Account & Persona Menu"
             >
-              <div className="w-6 h-6 rounded-full bg-blue-600 text-white font-bold text-xs flex items-center justify-center uppercase shrink-0">
+              <div className="w-7 h-7 rounded-full bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] font-semibold text-xs flex items-center justify-center uppercase shrink-0">
                 {activePersona.name.split(" ").map((n) => n[0]).slice(0, 2).join("")}
               </div>
               <div className="text-left hidden md:block">
-                <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 leading-tight">
+                <div className="text-xs font-semibold text-[var(--md-sys-color-on-surface)] leading-tight">
                   {activePersona.name}
                 </div>
-                <div className="text-[10px] text-slate-500 dark:text-slate-400 capitalize leading-tight">
+                <div className="text-[10px] text-[var(--md-sys-color-on-surface-variant)] capitalize leading-tight">
                   {activePersona.affiliation} · {activePersona.department}
                 </div>
               </div>
-              <svg className={`w-3.5 h-3.5 text-slate-400 transition-transform ${userMenuOpen ? "rotate-180" : ""}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className={`w-3.5 h-3.5 text-[var(--md-sys-color-on-surface-variant)] transition-transform ${userMenuOpen ? "rotate-180" : ""}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7" />
               </svg>
             </button>
 
             {userMenuOpen && (
-              <div className="absolute right-0 mt-2 w-72 bg-white dark:bg-slate-900 rounded-lg shadow-xl border border-slate-200 dark:border-slate-800 p-2 z-50 animate-fade-in text-xs">
+              <div className="absolute right-0 mt-2 w-72 bg-[var(--md-sys-color-surface-container-lowest)] rounded-2xl shadow-[var(--md-sys-elevation-3)] border border-[var(--md-sys-color-outline-variant)] p-2 z-50 animate-fade-in text-xs">
                 {/* Profile Header */}
                 <div className="p-2 border-b border-slate-100 dark:border-slate-800">
                   <div className="font-semibold text-slate-900 dark:text-white">{activePersona.name}</div>
@@ -2171,513 +2319,121 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
         <aside
           className={`${
             navRailExpanded ? "w-64" : "w-16"
-          } bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between transition-all duration-200 z-20 shrink-0`}
+          } bg-[var(--md-sys-color-surface-container-low)] border-r border-[var(--md-sys-color-outline-variant)]/50 flex flex-col justify-between transition-all duration-200 z-20 shrink-0`}
         >
-          <div className="p-3 space-y-6 overflow-y-auto">
-            {/* IF ON /admin: Administrative Rail */}
+          <div className="p-3 space-y-5 overflow-y-auto">
+            {/* IF ON /admin: 5-Hub M3 Administrative Rail */}
             {isAdminPath ? (
-              <div>
+              <div className="space-y-4">
                 {navRailExpanded && (
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400 px-2 mb-2 flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--md-sys-color-primary)] px-2.5 flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-[var(--md-sys-color-primary)]" />
                     <span>Admin Controls (/admin)</span>
                   </div>
                 )}
-                <nav className="space-y-1">
-                  <button
-                    type="button"
-                    onClick={() => { setAdminTab("org"); navigateTo("/admin/org"); }}
-                    data-testid="admin-org-tab-btn"
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "org"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-                    </svg>
-                    {navRailExpanded && <span>Organization</span>}
-                  </button>
+                <nav className="space-y-3" aria-label="Admin hubs">
+                  {ADMIN_HUBS.map((hub) => {
+                    const visibleTabs = hub.tabs.filter(
+                      (t) => !t.centralAdminOnly || activePersona.affiliation === "central_admin"
+                    );
+                    if (visibleTabs.length === 0) return null;
+                    const isHubCollapsed = collapsedHubs[hub.id] && navRailExpanded;
+                    const isHubActive = visibleTabs.some((t) => t.id === adminTab);
 
-                  <button
-                    type="button"
-                    onClick={() => { setAdminTab("policy"); navigateTo("/admin/policy"); }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "policy"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                    </svg>
-                    {navRailExpanded && <span>Policy &amp; OSCAL Lattice</span>}
-                  </button>
+                    if (visibleTabs.length === 1) {
+                      const tabDef = visibleTabs[0];
+                      const isActive = adminTab === tabDef.id;
+                      return (
+                        <div key={hub.id} data-testid={`admin-hub-${hub.id}`}>
+                          <button
+                            type="button"
+                            data-testid={tabDef.testId}
+                            onClick={() => {
+                              setAdminTab(tabDef.id);
+                              navigateTo(tabDef.path);
+                            }}
+                            title={tabDef.label}
+                            className={`w-full flex items-center gap-3 px-3 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                              isActive
+                                ? "bg-amber-50 !bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                                : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70 hover:text-[var(--md-sys-color-on-surface)]"
+                            }`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                isActive ? "bg-[var(--md-sys-color-primary)]" : "bg-[var(--md-sys-color-outline)]/60"
+                              }`}
+                            />
+                            {navRailExpanded && <span className="truncate">{tabDef.label}</span>}
+                          </button>
+                        </div>
+                      );
+                    }
 
-                  <button
-                    type="button"
-                    onClick={() => { setAdminTab("ledger"); navigateTo("/admin/ledger"); }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "ledger"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" />
-                    </svg>
-                    {navRailExpanded && <span>Audit</span>}
-                  </button>
+                    return (
+                      <div key={hub.id} data-testid={`admin-hub-${hub.id}`} className="space-y-1">
+                        {navRailExpanded && (
+                          <button
+                            type="button"
+                            data-testid={`admin-hub-toggle-${hub.id}`}
+                            aria-expanded={!isHubCollapsed}
+                            onClick={() =>
+                              setCollapsedHubs((prev) => ({ ...prev, [hub.id]: !prev[hub.id] }))
+                            }
+                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer ${
+                              isHubActive
+                                ? "text-[var(--md-sys-color-primary)]"
+                                : "text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
+                            }`}
+                          >
+                            <span className="truncate">{hub.label}</span>
+                            <span aria-hidden="true" className="text-[10px] opacity-75">
+                              {isHubCollapsed ? "▸" : "▾"}
+                            </span>
+                          </button>
+                        )}
+                        {!isHubCollapsed && (
+                          <div className="space-y-0.5">
+                            {visibleTabs.map((tabDef) => {
+                              const isActive = adminTab === tabDef.id;
+                              return (
+                                <button
+                                  key={tabDef.id}
+                                  type="button"
+                                  data-testid={tabDef.testId}
+                                  onClick={() => {
+                                    setAdminTab(tabDef.id);
+                                    navigateTo(tabDef.path);
+                                  }}
+                                  title={tabDef.label}
+                                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                                    isActive
+                                      ? "bg-amber-50 !bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                                      : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70 hover:text-[var(--md-sys-color-on-surface)]"
+                                  }`}
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                      isActive ? "bg-[var(--md-sys-color-primary)]" : "bg-[var(--md-sys-color-outline)]/50"
+                                    }`}
+                                  />
+                                  {navRailExpanded && <span className="truncate">{tabDef.label}</span>}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
 
-                  <button
-                    type="button"
-                    data-testid="admin-security-tab-btn"
-                    onClick={() => { setAdminTab("security"); navigateTo("/admin/security"); }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "security"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 11c0-1.1.9-2 2-2s2 .9 2 2v1h-4v-1zm-3 1h8a1 1 0 011 1v5a1 1 0 01-1 1H9a1 1 0 01-1-1v-5a1 1 0 011-1zM5 7a7 7 0 0114 0" />
-                    </svg>
-                    {navRailExpanded && <span>Security</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAdminTab("overview");
-                      navigateTo("/admin");
-                    }}
-                    data-testid="admin-overview-tab-btn"
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "overview"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
-                    </svg>
-                    {navRailExpanded && <span>Overview</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAdminTab("jobs");
-                      navigateTo("/admin/jobs");
-                    }}
-                    data-testid="admin-jobs-tab-btn"
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "jobs"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-                    </svg>
-                    {navRailExpanded && <span>Jobs Queue</span>}
-                  </button>
-
-                  {activePersona.affiliation === "central_admin" && (
-                    <button
-                      type="button"
-                      data-testid="admin-settings-tab-btn"
-                      onClick={() => { setAdminTab("settings"); navigateTo("/admin/settings"); }}
-                      className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                        adminTab === "settings"
-                          ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                          : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                      }`}
-                    >
-                      <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                      </svg>
-                      {navRailExpanded && <span>Platform Settings</span>}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    data-testid="admin-positions-tab-btn"
-                    onClick={() => { setAdminTab("positions"); navigateTo("/admin/positions"); }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "positions"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                    </svg>
-                    {navRailExpanded && <span>Positions</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-access-tab-btn"
-                    onClick={() => {
-                      setAdminTab("access");
-                      navigateTo("/admin/access");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "access"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-                    </svg>
-                    {navRailExpanded && <span>Access</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-authority-tab-btn"
-                    onClick={() => {
-                      setAdminTab("authority");
-                      navigateTo("/admin/authority");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "authority"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4M7.835 4.697a3.42 3.42 0 001.946-.806 3.42 3.42 0 014.438 0 3.42 3.42 0 001.946.806 3.42 3.42 0 013.138 3.138 3.42 3.42 0 00.806 1.946 3.42 3.42 0 010 4.438 3.42 3.42 0 00-.806 1.946 3.42 3.42 0 01-3.138 3.138 3.42 3.42 0 00-1.946.806 3.42 3.42 0 01-4.438 0 3.42 3.42 0 00-1.946-.806 3.42 3.42 0 01-3.138-3.138 3.42 3.42 0 00-.806-1.946 3.42 3.42 0 010-4.438 3.42 3.42 0 00.806-1.946 3.42 3.42 0 013.138-3.138z" />
-                    </svg>
-                    {navRailExpanded && <span>Decision authority</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-clients-tab-btn"
-                    onClick={() => {
-                      setAdminTab("clients");
-                      navigateTo("/admin/clients");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "clients"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
-                    </svg>
-                    {navRailExpanded && <span>Outside apps</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-holds-tab-btn"
-                    onClick={() => {
-                      setAdminTab("holds");
-                      navigateTo("/admin/holds");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "holds"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                    </svg>
-                    {navRailExpanded && <span>Legal holds</span>}
-                  </button>
-
-                  <button
-
-                    type="button"
-
-                    data-testid="admin-processes-tab-btn"
-
-                    onClick={() => {
-
-                      setAdminTab("processes");
-
-                      navigateTo("/admin/processes");
-
-                    }}
-
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-
-                      adminTab === "processes"
-
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-
-                    }`}
-
-                  >
-
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 19v-6m4 6V9m4 10V5M5 19h14" />
-
-                    </svg>
-
-                    {navRailExpanded && <span>Process insights</span>}
-
-                  </button>
-
-
-                  <button
-                    type="button"
-                    data-testid="admin-secrets-tab-btn"
-                    onClick={() => {
-                      setAdminTab("secrets");
-                      navigateTo("/admin/secrets");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "secrets"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-                    </svg>
-                    {navRailExpanded && <span>Secrets</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-outbound-tab-btn"
-                    onClick={() => {
-                      setAdminTab("outbound");
-                      navigateTo("/admin/outbound");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "outbound"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-                    </svg>
-                    {navRailExpanded && <span>Outbound access</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-connections-tab-btn"
-                    onClick={() => {
-                      setAdminTab("connections");
-                      navigateTo("/admin/connections");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "connections"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-                    </svg>
-                    {navRailExpanded && <span>Connections</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-shares-tab-btn"
-                    onClick={() => {
-                      setAdminTab("shares");
-                      navigateTo("/admin/shares");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "shares"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-                    </svg>
-                    {navRailExpanded && <span>Shares</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-guests-tab-btn"
-                    onClick={() => {
-                      setAdminTab("guests");
-                      navigateTo("/admin/guests");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "guests"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-                    </svg>
-                    {navRailExpanded && <span>Guests</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-flows-tab-btn"
-                    onClick={() => {
-                      setAdminTab("flows");
-                      navigateTo("/admin/flows");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "flows"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                    </svg>
-                    {navRailExpanded && <span>Flows</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-governance-tab-btn"
-                    onClick={() => {
-                      setAdminTab("governance");
-                      navigateTo("/admin/governance");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "governance"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-                    </svg>
-                    {navRailExpanded && <span>Data governance</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-content-tab-btn"
-                    onClick={() => {
-                      setAdminTab("content");
-                      navigateTo("/admin/sensitive-content");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "content"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-                    </svg>
-                    {navRailExpanded && <span>Sensitive content</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-webhooks-tab-btn"
-                    onClick={() => {
-                      setAdminTab("webhooks");
-                      navigateTo("/admin/webhooks");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "webhooks"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-                    </svg>
-                    {navRailExpanded && <span>Webhooks</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-library-tab-btn"
-                    onClick={() => {
-                      setAdminTab("library");
-                      navigateTo("/admin/library");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "library"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
-                    </svg>
-                    {navRailExpanded && <span>Policy library</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-workspaces-tab-btn"
-                    onClick={() => {
-                      setAdminTab("workspaces");
-                      navigateTo("/admin/workspaces");
-                    }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "workspaces"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-                    </svg>
-                    {navRailExpanded && <span>Workspaces & Apps</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-people-tab-btn"
-                    onClick={() => { setAdminTab("people"); navigateTo("/admin/people"); }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "people"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
-                    </svg>
-                    {navRailExpanded && <span>People</span>}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="admin-impersonation-tab-btn"
-                    onClick={() => { setAdminTab("impersonation"); navigateTo("/admin/impersonation"); }}
-                    className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      adminTab === "impersonation"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
-                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-                    }`}
-                  >
-                    <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                    </svg>
-                    {navRailExpanded && <span>Identity &amp; Impersonation</span>}
-                  </button>
-
-                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
+                  <div className="pt-3 border-t border-[var(--md-sys-color-outline-variant)]/50">
                     <button
                       type="button"
                       onClick={() => navigateTo("/")}
-                      className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+                      className="w-full flex items-center gap-3 px-3 py-2 rounded-full text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70 hover:text-[var(--md-sys-color-on-surface)] transition-colors cursor-pointer"
                     >
                       <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
@@ -2793,10 +2549,10 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                             return (
                               <div
                                 key={`pinned-${ws.id}`}
-                                className={`group w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                                className={`group w-full flex items-center justify-between px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
                                   isActive
-                                    ? "bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 font-semibold"
-                                    : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+                                    ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                                    : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70 hover:text-[var(--md-sys-color-on-surface)]"
                                 }`}
                               >
                                 <button
@@ -2859,10 +2615,10 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                             return (
                               <div
                                 key={ws.id}
-                                className={`group w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                                className={`group w-full flex items-center justify-between px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
                                   isActive
-                                    ? "bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 font-semibold"
-                                    : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+                                    ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                                    : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70 hover:text-[var(--md-sys-color-on-surface)]"
                                 }`}
                               >
                                 <button
@@ -2904,7 +2660,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                       </div>
                     ))}
 
-                    <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
+                    <div className="pt-1 border-t border-[var(--md-sys-color-outline-variant)]/40">
                       <button
                         type="button"
                         data-testid="all-campus-apps-rail-btn"
@@ -2913,10 +2669,10 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                           setMainView("workspaces");
                           navigateTo("/");
                         }}
-                        className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        className={`w-full flex items-center gap-3 px-3 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                           activeWorkspaceId === "all" && mainView === "workspaces"
-                            ? "bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 font-semibold"
-                            : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+                            ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                            : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70 hover:text-[var(--md-sys-color-on-surface)]"
                         }`}
                       >
                         <span className="text-sm shrink-0">🌐</span>
@@ -2929,7 +2685,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                 {pinnedMyApps.length > 0 && (
                   <div data-testid="pinned-apps-group">
                     {navRailExpanded && (
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-2 mb-2">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--md-sys-color-on-surface-variant)] px-2.5 mb-2">
                         Pinned apps
                       </div>
                     )}
@@ -2939,7 +2695,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                           key={`pinned-app-${a.slug}`}
                           type="button"
                           onClick={() => navigateTo(`/app/${a.slug}`)}
-                          className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+                          className="w-full flex items-center gap-3 px-3 py-2 rounded-full text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70 hover:text-[var(--md-sys-color-on-surface)] transition-colors cursor-pointer"
                           title={a.title}
                         >
                           <span className="text-sm shrink-0">📌</span>
@@ -2952,7 +2708,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
 
                 <div>
                   {navRailExpanded && (
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-2 mb-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--md-sys-color-on-surface-variant)] px-2.5 mb-2">
                       Data &amp; Studio Tools
                     </div>
                   )}
@@ -2965,10 +2721,10 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                         setMainView("myapps");
                         navigateTo("/my-apps");
                       }}
-                      className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                      className={`w-full flex items-center gap-3 px-3 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                         mainView === "myapps"
-                          ? "bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 font-semibold"
-                          : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+                          ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                          : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70 hover:text-[var(--md-sys-color-on-surface)]"
                       }`}
                       title="Apps you can reach"
                     >
@@ -2977,7 +2733,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                         <span className="flex-1 text-left flex items-center justify-between truncate">
                           <span className="truncate">My apps</span>
                           {myApps.length > 0 && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 font-mono font-bold">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] font-mono font-bold">
                               {myApps.length}
                             </span>
                           )}
@@ -2991,10 +2747,10 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                         setMainView("policies");
                         navigateTo("/policies");
                       }}
-                      className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                      className={`w-full flex items-center gap-3 px-3 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                         mainView === "policies"
-                          ? "bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 font-semibold"
-                          : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+                          ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                          : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70 hover:text-[var(--md-sys-color-on-surface)]"
                       }`}
                       title="The rules your institution has published"
                     >
@@ -3007,10 +2763,10 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                         setMainView("datasets");
                         navigateTo("/datasets");
                       }}
-                      className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                      className={`w-full flex items-center gap-3 px-3 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                         mainView === "datasets"
-                          ? "bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 font-semibold"
-                          : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+                          ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                          : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70 hover:text-[var(--md-sys-color-on-surface)]"
                       }`}
                       title="Published Institutional Datasets & Relational Lattice"
                     >
@@ -3018,7 +2774,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                       {navRailExpanded && (
                         <span className="flex-1 text-left flex items-center justify-between truncate">
                           <span className="truncate">Datasets &amp; Lattice</span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 font-mono font-bold">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)] font-mono font-bold">
                             4
                           </span>
                         </span>
@@ -3030,7 +2786,7 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
                       onClick={handleCreateNewApp}
                       title="New App Studio"
                       aria-label="New App Studio"
-                      className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors cursor-pointer"
+                      className="w-full flex items-center gap-3 px-3 py-2 rounded-full text-xs font-medium text-[var(--md-sys-color-primary)] hover:bg-[var(--md-sys-color-primary-container)]/50 transition-colors cursor-pointer"
                     >
                       <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4" />
@@ -3045,25 +2801,25 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
 
           {/* Rail Footer */}
           {navRailExpanded && (
-            <div className="p-3 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 space-y-1">
+            <div className="p-3 border-t border-[var(--md-sys-color-outline-variant)]/50 text-[11px] text-[var(--md-sys-color-on-surface-variant)] space-y-1">
               <div className="flex justify-between items-center">
                 <span>Identity:</span>
-                <span className="font-mono text-slate-700 dark:text-slate-300">{activePersona.affiliation}</span>
+                <span className="font-mono text-[var(--md-sys-color-on-surface)]">{activePersona.affiliation}</span>
               </div>
               <div className="flex justify-between items-center">
                 <span>Department:</span>
-                <span className="font-mono text-slate-700 dark:text-slate-300">{activePersona.department}</span>
+                <span className="font-mono text-[var(--md-sys-color-on-surface)]">{activePersona.department}</span>
               </div>
               <div className="flex justify-between items-center">
                 <span>DNS Ingress:</span>
-                <span className="font-mono text-slate-700 dark:text-slate-300">&lt; 1 ms</span>
+                <span className="font-mono text-[var(--md-sys-color-on-surface)]">&lt; 1 ms</span>
               </div>
             </div>
           )}
         </aside>
 
         {/* MAIN CANVAS */}
-        <main className="flex-1 min-w-0 overflow-y-auto p-4 md:p-6 bg-slate-100/50 dark:bg-slate-950">
+        <main className="flex-1 min-w-0 overflow-y-auto p-4 md:p-6 bg-[var(--md-sys-color-surface)]">
           {appsStatus === "built-in" && (
             <div data-testid="offline-sample-banner" role="status" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
               The server's app list did not load. These are built-in sample apps, and nothing done with them is saved.
@@ -3097,7 +2853,13 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
           ) : mainView === "policies" ? (
             <Policies path={currentPath} navigate={navigateTo} />
           ) : mainView === "work" ? (
-            <MyWork query={typeof window !== "undefined" ? window.location.search : ""} navigate={navigateTo} />
+            <MyWork
+              query={typeof window !== "undefined" ? window.location.search : ""}
+              navigate={navigateTo}
+              personName={activePersona.name}
+              quickApps={pinnedMyApps.length > 0 ? pinnedMyApps : myApps}
+              onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+            />
           ) : mainView === "myapps" ? (
             <MyApps apps={myApps} pinned={pinnedAppSlugs} onTogglePin={handleTogglePinApp} onOpen={(slug) => navigateTo(`/app/${slug}`)} />
           ) : mainView === "datasets" ? (
@@ -3489,6 +3251,12 @@ export const AdminDesk: React.FC<AdminDeskProps> = ({ initialPath, initialEppn }
           </div>
         </div>
       )}
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        items={commandPaletteItems}
+      />
     </div>
   );
 };
