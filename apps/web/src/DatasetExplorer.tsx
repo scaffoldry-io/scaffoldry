@@ -1,8 +1,21 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { apiClient } from "./api";
 import { Banner, EmptyState, StatusBadge } from "./ui";
 import { CatalogEntry, PublishedDataset } from "./types";
 import { RequestAccessDrawer } from "./RequestAccessDrawer";
+import { HierarchyTree } from "./HierarchyTree";
+import { DataConnectionMap } from "./DataConnectionMap";
+import { AppFlyoutSheet } from "./AppFlyoutSheet";
+import {
+  buildOrgPath,
+  datasetInOrgSubtree,
+  fetchAppDatasets,
+  fetchOrgTree,
+  resolveConnectedApps,
+  type AppDatasetSummary,
+  type NavigatorDataset,
+  type OrgTreeNode,
+} from "./navigatorApi";
 
 /** A catalog entry as the "use in an application" step reads it. A restricted field has no name, so it is left out. */
 function asPublished(d: CatalogEntry): PublishedDataset {
@@ -18,7 +31,14 @@ function asPublished(d: CatalogEntry): PublishedDataset {
     published_at: d.published_at ?? "",
     fields: d.fields
       .filter((f) => !f.restricted && f.name)
-      .map((f) => ({ name: f.name ?? "", label: f.label, field_type: f.field_type ?? "Text", required: !!f.required, ferpa_sensitive: !!f.ferpa_sensitive, ceds_code: f.ceds_code ?? undefined })),
+      .map((f) => ({
+        name: f.name ?? "",
+        label: f.label,
+        field_type: f.field_type ?? "Text",
+        required: !!f.required,
+        ferpa_sensitive: !!f.ferpa_sensitive,
+        ceds_code: f.ceds_code ?? undefined,
+      })),
   };
 }
 
@@ -28,12 +48,22 @@ function rowsText(d: CatalogEntry): string {
   return d.size?.label ?? "size not shown";
 }
 
-interface DatasetExplorerProps {
+export interface DatasetExplorerProps {
   onUseInApp?: (dataset: PublishedDataset) => void;
+  onUseInNewApp?: (dataset: PublishedDataset) => void;
+  onSelectDataset?: (dataset: CatalogEntry) => void;
+  onOpenWorkspace?: (appSlug: string) => void;
 }
 
-export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) => {
-  const [datasets, setDatasets] = useState<CatalogEntry[]>([]);
+export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({
+  onUseInApp,
+  onUseInNewApp,
+  onSelectDataset,
+  onOpenWorkspace,
+}) => {
+  const handleUseInApp = onUseInApp ?? onUseInNewApp;
+
+  const [datasets, setDatasets] = useState<NavigatorDataset[]>([]);
   const [total, setTotal] = useState(0);
   const [truncated, setTruncated] = useState(false);
   const [load, setLoad] = useState<{ state: "loading" | "ready" | "error"; message?: string }>({ state: "loading" });
@@ -44,8 +74,22 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
   const [searchQuery, setSearchQuery] = useState("");
   const [asked, setAsked] = useState("");
   const [filterDept, setFilterDept] = useState("all");
-  const [activeTab, setActiveTab] = useState<"records" | "schema" | "sample">("records");
+  const [selectedOrgId, setSelectedOrgId] = useState<string | null>(null);
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<"connections" | "records" | "schema" | "sample">("records");
   const [requesting, setRequesting] = useState(false);
+
+  // Visual Data Navigator hierarchy, connected app metadata, and flyout sheet state
+  const [hasNavigatorContext, setHasNavigatorContext] = useState(false);
+  const [hierarchyOpen, setHierarchyOpen] = useState(true);
+  const [hierarchyRequested, setHierarchyRequested] = useState(false);
+  const [orgs, setOrgs] = useState<OrgTreeNode[]>([]);
+  const [orgsLoading, setOrgsLoading] = useState(false);
+  const [orgsError, setOrgsError] = useState<string | null>(null);
+  const [orgsRetry, setOrgsRetry] = useState(0);
+  const [appDatasets, setAppDatasets] = useState<AppDatasetSummary[]>([]);
+  const [flyoutApp, setFlyoutApp] = useState<{ slug: string; title?: string } | null>(null);
+
   const loaded = useRef(false);
 
   useEffect(() => {
@@ -62,9 +106,16 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
       .then((result) => {
         if (!live) return;
         loaded.current = true;
-        setDatasets(result.datasets);
-        setTotal(result.total ?? result.datasets.length);
+        const incoming = (result.datasets ?? []) as NavigatorDataset[];
+        setDatasets(incoming);
+        setTotal(result.total ?? incoming.length);
         setTruncated(!!result.truncated);
+        const supportsHierarchy =
+          result.facets !== undefined ||
+          incoming.some((d) => d.unit !== undefined || Boolean(d.app_slug));
+        if (supportsHierarchy) {
+          setHasNavigatorContext(true);
+        }
         setSearching(false);
         setLoad({ state: "ready" });
       })
@@ -78,10 +129,117 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
     };
   }, [asked, reloads]);
 
-  const selectedDataset: CatalogEntry | undefined = datasets.find((d) => d.id === selectedDatasetId) || datasets[0];
+  // Load live organizational tree and app-dataset index when the catalog carries hierarchy metadata or user opens hierarchy
+  useEffect(() => {
+    if (load.state !== "ready") return;
+    if (!hasNavigatorContext && !hierarchyRequested) return;
 
-  // The server has matched the words. The department list narrows what it returned.
-  const filteredDatasets = datasets.filter((ds) => filterDept === "all" || ds.department.toLowerCase().includes(filterDept.toLowerCase()));
+    const controller = new AbortController();
+    let live = true;
+    setOrgsLoading(true);
+    setOrgsError(null);
+
+    Promise.all([fetchOrgTree(controller.signal), fetchAppDatasets(controller.signal)])
+      .then(([orgRes, appDsRes]) => {
+        if (!live) return;
+        if (orgRes.ok) {
+          setOrgs(orgRes.data);
+          setOrgsError(null);
+        } else {
+          setOrgsError(orgRes.message);
+        }
+        if (appDsRes.ok) {
+          setAppDatasets(appDsRes.data);
+        }
+        setOrgsLoading(false);
+      })
+      .catch((err) => {
+        if (!live) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setOrgsLoading(false);
+        setOrgsError(err instanceof Error ? err.message : "Could not load organizational hierarchy.");
+      });
+
+    return () => {
+      live = false;
+      controller.abort();
+    };
+  }, [load.state, hasNavigatorContext, hierarchyRequested, orgsRetry]);
+
+  const filteredDatasets = useMemo(() => {
+    return datasets.filter((ds) => {
+      if (filterDept !== "all" && !ds.department.toLowerCase().includes(filterDept.toLowerCase())) {
+        return false;
+      }
+      if (selectedOrgId && orgs.length > 0 && !datasetInOrgSubtree(ds, selectedOrgId, orgs)) {
+        return false;
+      }
+      if (selectedCategory && !(ds.categories ?? []).some((c) => c.id === selectedCategory)) {
+        return false;
+      }
+      return true;
+    });
+  }, [datasets, filterDept, selectedOrgId, selectedCategory, orgs]);
+
+  const selectedDataset: NavigatorDataset | undefined = useMemo(() => {
+    const pool = filteredDatasets.length > 0 ? filteredDatasets : datasets;
+    return pool.find((d) => d.id === selectedDatasetId) || pool[0];
+  }, [filteredDatasets, datasets, selectedDatasetId]);
+
+  const selectedOrgNode = useMemo(
+    () => (selectedOrgId ? orgs.find((o) => o.id === selectedOrgId) ?? null : null),
+    [selectedOrgId, orgs],
+  );
+
+  const selectedOrgTrail = useMemo(
+    () => (selectedOrgNode ? buildOrgPath(orgs, { id: selectedOrgNode.id, name: selectedOrgNode.name, code: selectedOrgNode.code }) : []),
+    [selectedOrgNode, orgs],
+  );
+
+  const connectedApps = useMemo(
+    () => (selectedDataset ? resolveConnectedApps(selectedDataset, appDatasets) : []),
+    [selectedDataset, appDatasets],
+  );
+
+  const hasAnyCategories = useMemo(
+    () => datasets.some((d) => (d.categories?.length ?? 0) > 0),
+    [datasets],
+  );
+
+  const showHierarchySidebar =
+    hierarchyOpen && (orgs.length > 0 || Boolean(orgsError) || hasAnyCategories || hierarchyRequested);
+
+  const handleChooseDataset = (ds: NavigatorDataset) => {
+    setSelectedDatasetId(ds.id);
+    onSelectDataset?.(ds);
+  };
+
+  const handleDrillToDatasetId = (targetId: string) => {
+    const match = datasets.find((d) => d.id === targetId || d.dataset_id === targetId);
+    if (match) {
+      // Clear filters if the target dataset would otherwise be hidden
+      if (selectedOrgId && orgs.length > 0 && !datasetInOrgSubtree(match, selectedOrgId, orgs)) {
+        setSelectedOrgId(null);
+      }
+      if (filterDept !== "all" && !match.department.toLowerCase().includes(filterDept.toLowerCase())) {
+        setFilterDept("all");
+      }
+      if (selectedCategory && !(match.categories ?? []).some((c) => c.id === selectedCategory)) {
+        setSelectedCategory(null);
+      }
+      setSelectedDatasetId(match.id);
+      onSelectDataset?.(match);
+    } else {
+      setSelectedDatasetId(targetId);
+    }
+    setFlyoutApp(null);
+  };
+
+  const handleResetToRoot = () => {
+    setSelectedOrgId(null);
+    setSelectedCategory(null);
+    setFilterDept("all");
+  };
 
   if (load.state === "loading") {
     return (
@@ -122,16 +280,76 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
         ? "m3-pill-active"
         : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70"
     }`;
-  const canUse = !!onUseInApp && !!selectedDataset && selectedDataset.kind !== "table";
+  const canUse = !!handleUseInApp && !!selectedDataset && selectedDataset.kind !== "table";
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-on-surface)]">
-      {/* Top Banner and Search-First Header */}
-      <div className="bg-[var(--md-sys-color-surface-container-lowest)] border-b border-[var(--md-sys-color-outline-variant)]/50 px-6 py-5">
+      {/* Top Banner, Breadcrumb Drill-In Trail, and Search-First Header */}
+      <div className="bg-[var(--md-sys-color-surface-container-lowest)] border-b border-[var(--md-sys-color-outline-variant)]/50 px-6 py-4">
+        {/* Interactive Breadcrumb Drill-In Trail */}
+        <nav
+          aria-label="Data Navigator breadcrumb"
+          className="mb-3 flex flex-wrap items-center gap-1.5 text-xs text-[var(--md-sys-color-on-surface-variant)]"
+        >
+          <button
+            type="button"
+            onClick={handleResetToRoot}
+            className="px-2.5 py-0.5 rounded-full bg-[var(--md-sys-color-surface-container-low)] hover:bg-[var(--md-sys-color-primary-container)] hover:text-[var(--md-sys-color-on-primary-container)] font-semibold text-[var(--md-sys-color-on-surface)] transition-colors cursor-pointer"
+          >
+            Data Navigator
+          </button>
+
+          {selectedOrgTrail.length > 0 ? (
+            selectedOrgTrail.map((unit) => (
+              <React.Fragment key={unit.id}>
+                <span aria-hidden="true" className="text-[var(--md-sys-color-outline)]">
+                  ›
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedOrgId(unit.id)}
+                  className={`px-2.5 py-0.5 rounded-full transition-colors cursor-pointer ${
+                    selectedOrgId === unit.id
+                      ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                      : "hover:bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface)]"
+                  }`}
+                >
+                  {unit.name}
+                </button>
+              </React.Fragment>
+            ))
+          ) : (
+            <>
+              <span aria-hidden="true" className="text-[var(--md-sys-color-outline)]">
+                ›
+              </span>
+              <span className="px-2 py-0.5 text-[var(--md-sys-color-on-surface-variant)]">
+                All units
+              </span>
+            </>
+          )}
+
+          {selectedDataset && filteredDatasets.length > 0 && (
+            <>
+              <span aria-hidden="true" className="text-[var(--md-sys-color-outline)]">
+                ›
+              </span>
+              <span
+                aria-current="page"
+                className="px-2.5 py-0.5 rounded-full bg-[var(--md-sys-color-primary-container)]/60 text-[var(--md-sys-color-on-primary-container)] font-semibold"
+              >
+                {selectedDataset.name}
+              </span>
+            </>
+          )}
+        </nav>
+
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
             <div className="flex items-center gap-2.5 flex-wrap">
-              <span className="text-xl" aria-hidden="true">🗄️</span>
+              <span className="text-xl" aria-hidden="true">
+                🗄️
+              </span>
               <h1 className="text-xl font-semibold text-[var(--md-sys-color-on-surface)] tracking-tight">
                 Institutional Data Catalog
               </h1>
@@ -144,10 +362,25 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              aria-expanded={showHierarchySidebar}
+              onClick={() => {
+                if (!showHierarchySidebar) {
+                  setHierarchyRequested(true);
+                  setHierarchyOpen(true);
+                } else {
+                  setHierarchyOpen(false);
+                }
+              }}
+              className="m3-btn-outlined !py-1.5 !px-3.5 !text-xs cursor-pointer"
+            >
+              <span>{showHierarchySidebar ? "Hide hierarchy" : "Show hierarchy"}</span>
+            </button>
             {canUse && selectedDataset && (
               <button
-                onClick={() => onUseInApp?.(asPublished(selectedDataset))}
+                onClick={() => handleUseInApp?.(asPublished(selectedDataset))}
                 className="m3-btn-tonal !py-1.5 !px-4 !text-xs cursor-pointer"
               >
                 <span>➕</span>
@@ -226,10 +459,29 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
         )}
       </div>
 
-      {/* Main Content Area */}
+      {/* Main Content Area: Hierarchy Tree + Dataset Directory + Visual Detail Pane */}
       <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
+        {/* Toggleable Organizational Hierarchy & Taxonomy Sidebar */}
+        {showHierarchySidebar && (
+          <div className="w-full md:w-64 lg:w-72 border-b md:border-b-0 md:border-r border-[var(--md-sys-color-outline-variant)]/40 shrink-0 min-h-0 overflow-y-auto">
+            <HierarchyTree
+              orgs={orgs}
+              datasets={datasets}
+              selectedOrgId={selectedOrgId}
+              onSelectOrg={setSelectedOrgId}
+              selectedCategory={selectedCategory}
+              onSelectCategory={setSelectedCategory}
+              selectedDepartment={filterDept}
+              onSelectDepartment={setFilterDept}
+              loading={orgsLoading}
+              errorMessage={orgsError}
+              onRetry={() => setOrgsRetry((n) => n + 1)}
+            />
+          </div>
+        )}
+
         {/* Sidebar Dataset Directory */}
-        <div className="w-full md:w-84 lg:w-96 border-r border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container-low)] flex flex-col min-h-0 overflow-y-auto">
+        <div className="w-full md:w-72 lg:w-80 border-b md:border-b-0 md:border-r border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container-low)] flex flex-col min-h-0 overflow-y-auto shrink-0">
           <div className="px-4 py-3 border-b border-[var(--md-sys-color-outline-variant)]/40 text-[11px] font-semibold uppercase tracking-wider text-[var(--md-sys-color-on-surface-variant)] flex items-center justify-between">
             <span>Catalog ({filteredDatasets.length})</span>
             <span className="text-[var(--md-sys-color-primary)] font-medium lowercase">
@@ -239,7 +491,10 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
 
           {filteredDatasets.length === 0 && (
             <div className="p-4">
-              <EmptyState title="No dataset matches" description="Try other words, or a function, a unit, a category or a field name. You see only the datasets you may discover." />
+              <EmptyState
+                title="No dataset matches"
+                description="Try other words, or a function, a unit, a category or a field name. You see only the datasets you may discover."
+              />
             </div>
           )}
 
@@ -251,7 +506,7 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
                 <button
                   key={ds.id}
                   type="button"
-                  onClick={() => setSelectedDatasetId(ds.id)}
+                  onClick={() => handleChooseDataset(ds)}
                   className={`w-full text-left p-4 rounded-2xl transition-all flex flex-col gap-2 cursor-pointer border ${
                     isSelected
                       ? "bg-[var(--md-sys-color-primary-container)]/50 border-[var(--md-sys-color-primary)]/40 shadow-[var(--md-sys-elevation-1)]"
@@ -297,107 +552,99 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
 
         {/* Dataset Detail Pane */}
         <div className="flex-1 flex flex-col min-h-0 bg-[var(--md-sys-color-surface)] overflow-y-auto">
-          {!selectedDataset ? (
+          {!selectedDataset || filteredDatasets.length === 0 ? (
             <div className="p-6">
               <EmptyState title="Nothing to show" description="No dataset matches these words." />
             </div>
           ) : (
             <div className="p-6 space-y-5">
-              {/* Calm Detail Header Card */}
-              <div className="p-6 rounded-2xl bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/50 shadow-[var(--md-sys-elevation-1)]">
-                <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
-                  <div>
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      <h2 className="text-lg font-semibold text-[var(--md-sys-color-on-surface)] tracking-tight">
-                        {selectedDataset.name}
-                      </h2>
-                      <span className="font-mono text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] border border-[var(--md-sys-color-outline-variant)]/40">
-                        dataset:{selectedDataset.dataset_id ?? selectedDataset.id}
+              {/* Visual Hero: Interactive SVG Data Connection Map & Live Permissions */}
+              <DataConnectionMap
+                dataset={selectedDataset}
+                orgs={orgs}
+                connectedApps={connectedApps}
+                onOpenAppFlyout={(slug, title) => setFlyoutApp({ slug, title })}
+                onRequestAccess={() => setRequesting(true)}
+                onInspectSchema={() => setActiveTab("schema")}
+                onSelectOrg={(orgId) => {
+                  setSelectedOrgId(orgId);
+                  if (orgId) setHierarchyOpen(true);
+                }}
+              />
+
+              {/* Governance Metadata Bar & M3 Pill Tabs */}
+              <div className="p-5 rounded-2xl bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/50 shadow-[var(--md-sys-elevation-1)]">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className={chip}>
+                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Authority:</span>
+                      <span className="font-medium">{selectedDataset.department}</span>
+                    </div>
+
+                    {selectedDataset.unit && (
+                      <div className={chip} data-testid="catalog-unit">
+                        <span className="text-[var(--md-sys-color-on-surface-variant)]">Unit:</span>
+                        <span className="font-medium">{selectedDataset.unit.name}</span>
+                      </div>
+                    )}
+
+                    {selectedDataset.steward !== undefined && (
+                      <div className={chip} data-testid="catalog-steward">
+                        <span className="text-[var(--md-sys-color-on-surface-variant)]">Steward:</span>
+                        <span className="font-medium">
+                          {selectedDataset.steward
+                            ? selectedDataset.steward.position ?? selectedDataset.steward.position_key
+                            : "No steward position set"}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className={chip}>
+                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Size:</span>
+                      <span className="font-semibold text-[var(--md-sys-color-on-surface)] font-mono">
+                        {selectedDataset.size?.label ?? rowsText(selectedDataset)}
                       </span>
                     </div>
-                    <p className="text-xs text-[var(--md-sys-color-on-surface-variant)] mt-1.5 max-w-3xl leading-relaxed">
-                      {selectedDataset.description}
-                    </p>
+
+                    {selectedDataset.freshness && (
+                      <div className={chip}>
+                        <span className="text-[var(--md-sys-color-on-surface-variant)]">Latest data:</span>
+                        <span className="font-medium">{selectedDataset.freshness}</span>
+                      </div>
+                    )}
+
+                    {selectedDataset.used_by_apps !== undefined && (
+                      <div className={chip}>
+                        <span className="text-[var(--md-sys-color-on-surface-variant)]">Used by:</span>
+                        <span className="font-medium">
+                          {selectedDataset.used_by_apps} {selectedDataset.used_by_apps === 1 ? "app" : "apps"}
+                        </span>
+                      </div>
+                    )}
+
+                    {selectedDataset.herm_capability_id && (
+                      <div className="px-3 py-1.5 rounded-full bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)] flex items-center gap-1 font-mono text-[11px] font-medium">
+                        <span>HERM:</span>
+                        <span>{selectedDataset.herm_capability_id}</span>
+                      </div>
+                    )}
+
+                    <div className={chip}>
+                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Security Gate:</span>
+                      <span className="font-medium text-[var(--md-sys-color-ok)]">Cedar ABAC Enforced</span>
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  {canUse && (
                     <button
                       type="button"
-                      onClick={() => setRequesting(true)}
-                      className="m3-btn-filled !py-2 !px-4 !text-xs cursor-pointer"
+                      onClick={() => handleUseInApp?.(asPublished(selectedDataset))}
+                      className="m3-btn-tonal !py-2 !px-4 !text-xs shrink-0 cursor-pointer"
                     >
-                      Request access
+                      <span>🔗</span>
+                      <span>Link in Application</span>
                     </button>
-                    {canUse && (
-                      <button
-                        type="button"
-                        onClick={() => onUseInApp?.(asPublished(selectedDataset))}
-                        className="m3-btn-tonal !py-2 !px-4 !text-xs cursor-pointer"
-                      >
-                        <span>🔗</span>
-                        <span>Link in Application</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Plain-Language Metadata Pills */}
-                <div className="mt-5 flex flex-wrap items-center gap-2">
-                  <div className={chip}>
-                    <span className="text-[var(--md-sys-color-on-surface-variant)]">Authority:</span>
-                    <span className="font-medium">{selectedDataset.department}</span>
-                  </div>
-
-                  {selectedDataset.unit && (
-                    <div className={chip} data-testid="catalog-unit">
-                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Unit:</span>
-                      <span className="font-medium">{selectedDataset.unit.name}</span>
-                    </div>
                   )}
-
-                  {selectedDataset.steward !== undefined && (
-                    <div className={chip} data-testid="catalog-steward">
-                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Steward:</span>
-                      <span className="font-medium">
-                        {selectedDataset.steward ? selectedDataset.steward.position ?? selectedDataset.steward.position_key : "No steward position set"}
-                      </span>
-                    </div>
-                  )}
-
-                  <div className={chip}>
-                    <span className="text-[var(--md-sys-color-on-surface-variant)]">Size:</span>
-                    <span className="font-semibold text-[var(--md-sys-color-on-surface)] font-mono">
-                      {selectedDataset.size?.label ?? rowsText(selectedDataset)}
-                    </span>
-                  </div>
-
-                  {selectedDataset.freshness && (
-                    <div className={chip}>
-                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Latest data:</span>
-                      <span className="font-medium">{selectedDataset.freshness}</span>
-                    </div>
-                  )}
-
-                  {selectedDataset.used_by_apps !== undefined && (
-                    <div className={chip}>
-                      <span className="text-[var(--md-sys-color-on-surface-variant)]">Used by:</span>
-                      <span className="font-medium">
-                        {selectedDataset.used_by_apps} {selectedDataset.used_by_apps === 1 ? "app" : "apps"}
-                      </span>
-                    </div>
-                  )}
-
-                  {selectedDataset.herm_capability_id && (
-                    <div className="px-3 py-1.5 rounded-full bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)] flex items-center gap-1 font-mono text-[11px] font-medium">
-                      <span>HERM:</span>
-                      <span>{selectedDataset.herm_capability_id}</span>
-                    </div>
-                  )}
-
-                  <div className={chip}>
-                    <span className="text-[var(--md-sys-color-on-surface-variant)]">Security Gate:</span>
-                    <span className="font-medium text-[var(--md-sys-color-ok)]">Cedar ABAC Enforced</span>
-                  </div>
                 </div>
 
                 {selectedDataset.categories && selectedDataset.categories.length > 0 && (
@@ -410,16 +657,35 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
                 )}
 
                 {/* M3 Pill Tabs */}
-                <div className="mt-5 pt-4 border-t border-[var(--md-sys-color-outline-variant)]/40">
+                <div className="mt-4 pt-4 border-t border-[var(--md-sys-color-outline-variant)]/40">
                   <div className="inline-flex flex-wrap items-center gap-1 rounded-full bg-[var(--md-sys-color-surface-container-low)] p-1 border border-[var(--md-sys-color-outline-variant)]/40">
-                    <button type="button" onClick={() => setActiveTab("records")} className={tabClass(activeTab === "records")}>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("connections")}
+                      className={tabClass(activeTab === "connections")}
+                    >
+                      Connections &amp; Permissions
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("records")}
+                      className={tabClass(activeTab === "records")}
+                    >
                       Records ({selectedDataset.record_count ?? selectedDataset.size?.label ?? "size not shown"})
                     </button>
-                    <button type="button" onClick={() => setActiveTab("schema")} className={tabClass(activeTab === "schema")}>
-                      Schema & Standard CEDS Elements ({selectedDataset.fields.length})
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("schema")}
+                      className={tabClass(activeTab === "schema")}
+                    >
+                      Schema &amp; Standard CEDS Elements ({selectedDataset.fields.length})
                     </button>
                     {selectedDataset.sample && (
-                      <button type="button" onClick={() => setActiveTab("sample")} className={tabClass(activeTab === "sample")}>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("sample")}
+                        className={tabClass(activeTab === "sample")}
+                      >
                         Sample
                       </button>
                     )}
@@ -429,6 +695,20 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
 
               {/* Sub-tab Content Panels */}
               <div>
+                {activeTab === "connections" && (
+                  <div
+                    data-testid="dataset-connections-note"
+                    className="bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/50 rounded-2xl shadow-[var(--md-sys-elevation-1)] p-5 space-y-2"
+                  >
+                    <h4 className="text-sm font-semibold text-[var(--md-sys-color-on-surface)]">
+                      Connected apps and access governance
+                    </h4>
+                    <p className="text-xs text-[var(--md-sys-color-on-surface-variant)] leading-relaxed">
+                      Select any connected application card in the Data Flow Map above to inspect its tables, linked datasets, live access verdict, and MCP prompt without leaving the navigator.
+                    </p>
+                  </div>
+                )}
+
                 {activeTab === "records" && (
                   <div
                     data-testid="dataset-records-note"
@@ -448,21 +728,29 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
                   <div className="bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/50 rounded-2xl overflow-hidden shadow-[var(--md-sys-elevation-1)]">
                     <div className="px-5 py-3.5 bg-[var(--md-sys-color-surface-container-low)] border-b border-[var(--md-sys-color-outline-variant)]/40">
                       <h4 className="text-xs font-semibold text-[var(--md-sys-color-on-surface)]">
-                        Formal Schema Fields & Standard Governance Elements
+                        Formal Schema Fields &amp; Standard Governance Elements
                       </h4>
                     </div>
                     <div className="divide-y divide-[var(--md-sys-color-outline-variant)]/40">
                       {selectedDataset.fields.map((f, i) =>
                         f.restricted ? (
-                          <div key={`restricted-${i}`} className="px-5 py-4 text-xs text-[var(--md-sys-color-on-surface-variant)] italic">
+                          <div
+                            key={`restricted-${i}`}
+                            className="px-5 py-4 text-xs text-[var(--md-sys-color-on-surface-variant)] italic"
+                          >
                             🔒 {f.label}
                           </div>
                         ) : (
-                          <div key={f.name ?? i} className="px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+                          <div
+                            key={f.name ?? i}
+                            className="px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
+                          >
                             <div>
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-semibold text-[var(--md-sys-color-on-surface)]">{f.label}</span>
-                                <span className="font-mono text-[11px] text-[var(--md-sys-color-on-surface-variant)]">({f.name})</span>
+                                <span className="font-mono text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+                                  ({f.name})
+                                </span>
                                 <span className="px-2 py-0.5 rounded-full text-[10px] bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] font-mono">
                                   {f.field_type}
                                 </span>
@@ -485,7 +773,9 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
                                   CEDS v11: {f.ceds_code}
                                 </span>
                               ) : (
-                                <span className="text-[var(--md-sys-color-on-surface-variant)] text-[11px]">Unmapped custom attribute</span>
+                                <span className="text-[var(--md-sys-color-on-surface-variant)] text-[11px]">
+                                  Unmapped custom attribute
+                                </span>
                               )}
                             </div>
                           </div>
@@ -513,11 +803,17 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
                         </thead>
                         <tbody>
                           {selectedDataset.sample.rows.map((row, i) => (
-                            <tr key={i} className="border-t border-[var(--md-sys-color-outline-variant)]/30 hover:bg-[var(--md-sys-state-hover)] transition-colors">
+                            <tr
+                              key={i}
+                              className="border-t border-[var(--md-sys-color-outline-variant)]/30 hover:bg-[var(--md-sys-state-hover)] transition-colors"
+                            >
                               {selectedDataset.fields
                                 .filter((f) => !f.restricted)
                                 .map((f) => (
-                                  <td key={f.name} className="px-4 py-2.5 font-mono text-[var(--md-sys-color-on-surface)]">
+                                  <td
+                                    key={f.name}
+                                    className="px-4 py-2.5 font-mono text-[var(--md-sys-color-on-surface)]"
+                                  >
                                     {String(row[f.name ?? ""] ?? "")}
                                   </td>
                                 ))}
@@ -529,11 +825,30 @@ export const DatasetExplorer: React.FC<DatasetExplorerProps> = ({ onUseInApp }) 
                   </div>
                 )}
               </div>
-              {requesting && <RequestAccessDrawer key={selectedDataset.id} dataset={selectedDataset} open onClose={() => setRequesting(false)} />}
+
+              {requesting && (
+                <RequestAccessDrawer
+                  key={selectedDataset.id}
+                  dataset={selectedDataset}
+                  open
+                  onClose={() => setRequesting(false)}
+                />
+              )}
             </div>
           )}
         </div>
       </div>
+
+      {/* Reusable Dynamic App Flyout */}
+      <AppFlyoutSheet
+        open={Boolean(flyoutApp)}
+        appSlug={flyoutApp?.slug ?? null}
+        appTitle={flyoutApp?.title}
+        onClose={() => setFlyoutApp(null)}
+        onOpenWorkspace={onOpenWorkspace}
+        onSelectDataset={handleDrillToDatasetId}
+        knownDatasets={datasets}
+      />
     </div>
   );
 };
