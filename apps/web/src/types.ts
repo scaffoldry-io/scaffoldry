@@ -91,7 +91,9 @@ export type FieldType =
   /** A button that starts a rule with a manual trigger. It stores nothing. */
   | "Button"
   /** A link by record id. The record holds the ids; the server keeps the mirror and the index. */
-  | "Link";
+  | "Link"
+  /** A governed organization unit id from a declared hierarchy. */
+  | "Unit";
 
 export type LinkCardinality = "single" | "multiple" | "one-to-one" | "one-to-many" | "many-to-many";
 
@@ -152,6 +154,15 @@ export interface FieldSpec {
   precision?: number;
   duration_format?: string;
   notify_on_assign?: boolean;
+  default_value?: unknown;
+  default?: unknown;
+  hierarchy?: string;
+  min?: number;
+  max?: number;
+  pattern?: string;
+  categories?: string[];
+  computed_via?: string;
+  sensitivity?: string;
 }
 
 export interface AppView {
@@ -242,6 +253,10 @@ export interface AppTable {
   fields: FieldSpec[];
   records?: Record<string, any>[];
   relationships?: TableRelationship[];
+  key?: { fields: string[]; case_fold?: boolean };
+  unit_field?: string;
+  unit_required?: boolean;
+  default_unit_id?: string;
 }
 
 export interface AccessRowRule {
@@ -542,6 +557,8 @@ export interface OrganizationNode {
   name: string;
   code: string;
   org_type: string;
+  hierarchy_key?: string;
+  synthetic?: boolean;
 }
 
 export interface OrgRole {

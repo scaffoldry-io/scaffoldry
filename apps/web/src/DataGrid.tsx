@@ -11,6 +11,18 @@ import { explainError } from "./ui/explainError";
 import { AttachmentChips, type AttachedFile } from "./ui/Attachments";
 import { LinkCell } from "./LinkCell";
 import { linkedIds, linkTargetApp, recordLabel } from "./LinkedRecords";
+import { GridValidationBar } from "./GridValidationBar";
+import { UnitPicker } from "./UnitPicker";
+import {
+  cellIssueKey,
+  fetchOrgUnits,
+  isAutoPopulatedField,
+  isSensitiveField,
+  isUnitField,
+  resolveOrgUnit,
+  validateTableRecords,
+  type OrgUnitOption,
+} from "./gridValidation";
 
 export type CellAddr = { recordId: string; fieldName: string };
 
@@ -63,6 +75,10 @@ export type DataGridProps = {
   onEditingChange?: (cell: { recordId: string; fieldName: string } | null) => void;
   /** Adds an Open button to each row. It is told which record was opened. */
   onOpenRecord?: (recordId: string) => void;
+  /** Optional table metadata (declared key, unit_field, unit_required, default_unit_id) for live validation & governance chrome. */
+  table?: AppTable;
+  /** Preloaded governed organization units for Unit columns. Loaded lazily from /orgs only when a Unit column exists. */
+  orgUnits?: OrgUnitOption[];
 };
 
 type Gesture = { batchId: string; label: string; at: number };
@@ -263,6 +279,8 @@ export function DataGrid({
   changedUnderEdit,
   onEditingChange,
   onOpenRecord,
+  table: tableProp,
+  orgUnits,
 }: DataGridProps) {
   const [selection, setSelection] = useState<SelectionRange | null>(null);
   const [isEditing, setIsEditing] = useState<boolean>(false);
@@ -285,6 +303,76 @@ export function DataGrid({
   const editTriggerRef = useRef<"key" | "click" | "action">("click");
   const inputRef = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
   const activeCellRef = useRef<HTMLElement | null>(null);
+  const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const [loadedOrgUnits, setLoadedOrgUnits] = useState<OrgUnitOption[]>([]);
+  const [activeIssueIndex, setActiveIssueIndex] = useState<number>(-1);
+
+  const effectiveTable = useMemo<AppTable>(() => {
+    if (tableProp) return tableProp;
+    const matched = tables?.find((t) => t.fields === fields);
+    if (matched) return matched;
+    return { id: "grid", name: tableName, slug: "grid", fields };
+  }, [tableProp, tables, fields, tableName]);
+
+  const hasUnitColumn = useMemo(
+    () => Boolean(effectiveTable.unit_field || fields.some((f) => f.field_type === "Unit")),
+    [effectiveTable.unit_field, fields]
+  );
+
+  useEffect(() => {
+    if (!hasUnitColumn || orgUnits !== undefined) return;
+    const controller = new AbortController();
+    void fetchOrgUnits(controller.signal).then((units) => {
+      if (!controller.signal.aborted) {
+        setLoadedOrgUnits(units);
+      }
+    });
+    return () => controller.abort();
+  }, [hasUnitColumn, orgUnits]);
+
+  const resolvedOrgUnits = orgUnits ?? loadedOrgUnits;
+
+  const validationReport = useMemo(
+    () => validateTableRecords(effectiveTable, records, { orgUnits: resolvedOrgUnits }),
+    [effectiveTable, records, resolvedOrgUnits]
+  );
+
+  useEffect(() => {
+    if (validationReport.totalCount === 0 && activeIssueIndex !== -1) {
+      setActiveIssueIndex(-1);
+    }
+  }, [validationReport.totalCount, activeIssueIndex]);
+
+  const hasGovernanceMetadata = useMemo(
+    () =>
+      Boolean(
+        (effectiveTable.key && effectiveTable.key.fields.length > 0) ||
+          hasUnitColumn ||
+          fields.some((f) => isSensitiveField(f) || isAutoPopulatedField(f))
+      ),
+    [effectiveTable.key, hasUnitColumn, fields]
+  );
+
+  const showValidationBar = records.length > 0 || hasGovernanceMetadata;
+
+  const handleFocusIssue = useCallback((recordId: string, fieldName: string, nextIdx: number) => {
+    setActiveIssueIndex(nextIdx);
+    const addr: CellAddr = { recordId, fieldName };
+    setSelection({ anchor: addr, focus: addr });
+    setIsEditing(false);
+    const targetTestId = `cell-${recordId}-${fieldName}`;
+    const cells = gridContainerRef.current?.querySelectorAll<HTMLElement>("[data-testid]");
+    if (cells) {
+      for (const el of cells) {
+        if (el.getAttribute("data-testid") === targetTestId) {
+          if (typeof el.scrollIntoView === "function") {
+            el.scrollIntoView({ block: "nearest", inline: "nearest" });
+          }
+          break;
+        }
+      }
+    }
+  }, []);
 
   // The cell being typed in, for the view that follows other people's changes.
   const editingRecord = isEditing ? selection?.focus.recordId : undefined;
@@ -483,10 +571,56 @@ export function DataGrid({
     setColumnWidth(name, current + (e.key === "ArrowRight" ? step : -step));
   };
 
-  const renderHeader = (field: FieldSpec) => (
+  const renderHeader = (field: FieldSpec) => {
+    const isKeyField = Boolean(effectiveTable.key?.fields.includes(field.name));
+    const isUnit = isUnitField(field, effectiveTable);
+    const isSensitive = isSensitiveField(field);
+    const isAuto = isAutoPopulatedField(field);
+
+    return (
     <div className="select-none w-full group">
     <div className="flex items-center justify-between gap-1.5">
       <div className="flex items-center gap-1.5 truncate">
+        {isKeyField && (
+          <span
+            role="img"
+            aria-label="Declared business key"
+            title="Declared business key"
+            className="text-[11px] leading-none text-[var(--md-sys-color-primary)] shrink-0"
+          >
+            🔑
+          </span>
+        )}
+        {isUnit && (
+          <span
+            role="img"
+            aria-label="Governed unit column"
+            title={field.hierarchy ? `Governed unit (${field.hierarchy})` : "Governed unit"}
+            className="text-[11px] leading-none text-[var(--md-sys-color-info)] shrink-0"
+          >
+            🏛
+          </span>
+        )}
+        {isSensitive && (
+          <span
+            role="img"
+            aria-label="Sensitive field"
+            title="Sensitive field"
+            className="text-[11px] leading-none text-[var(--md-sys-color-bad)] shrink-0"
+          >
+            🛡
+          </span>
+        )}
+        {isAuto && (
+          <span
+            role="img"
+            aria-label={`Auto-populated ${field.field_type} column`}
+            title={`Auto-populated (${field.field_type})`}
+            className="text-[11px] leading-none text-[var(--md-sys-color-tertiary)] shrink-0"
+          >
+            ✦
+          </span>
+        )}
         <span className="font-semibold text-[var(--md-sys-color-on-surface)]">
           {field.label}
         </span>
@@ -605,7 +739,8 @@ export function DataGrid({
     </div>
     {renderHeaderNote?.(field)}
     </div>
-  );
+    );
+  };
 
   const table = useReactTable({
     data: records,
@@ -1200,7 +1335,19 @@ export function DataGrid({
   }, [visibleFields, summaryByField, records]);
 
   return (
-    <div className="w-full overflow-x-auto select-text font-sans rounded-2xl bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)]">
+    <div
+      ref={gridContainerRef}
+      className="w-full overflow-x-auto select-text font-sans rounded-2xl bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)]"
+    >
+      {showValidationBar && (
+        <GridValidationBar
+          report={validationReport}
+          table={effectiveTable}
+          fields={visibleFields}
+          activeIssueIndex={activeIssueIndex}
+          onFocusIssue={handleFocusIssue}
+        />
+      )}
       <table className="w-full text-left text-xs border-collapse">
         <thead>
           {table.getHeaderGroups().map((headerGroup) => (
@@ -1319,6 +1466,12 @@ export function DataGrid({
                   const selected = isCellSelected(recordId, fieldName);
                   const isCellEditing = isFocus && isEditing;
                   const readOnly = isReadOnlyField(field);
+                  const fieldIsUnit = isUnitField(field, effectiveTable);
+                  const fieldIsAuto = isAutoPopulatedField(field);
+                  const cellIssue = validationReport.issuesByCell.get(cellIssueKey(recordId, fieldName));
+                  const resolvedUnit = fieldIsUnit
+                    ? resolveOrgUnit(cellVal, resolvedOrgUnits, field.hierarchy)
+                    : undefined;
 
                   const { minRow, maxRow, minCol, maxCol } = getSelectionBounds();
                   const colIdx = visibleFields.findIndex((f) => f.name === fieldName);
@@ -1346,6 +1499,9 @@ export function DataGrid({
                       data-focused={isFocus ? "true" : "false"}
                       data-selected={selected ? "true" : "false"}
                       data-editing={isCellEditing ? "true" : "false"}
+                      data-invalid={cellIssue ? "true" : undefined}
+                      aria-invalid={cellIssue ? "true" : undefined}
+                      title={cellIssue ? cellIssue.message : undefined}
                       onMouseDown={(e) => {
                         if (e.button !== 0) return;
                         const targetTag = (e.target as HTMLElement).tagName.toLowerCase();
@@ -1376,9 +1532,15 @@ export function DataGrid({
                       }
                       className={`relative border-r border-[var(--md-sys-color-outline-variant)]/30 last:border-r-0 outline-none transition-shadow ${densityClass} ${
                         isFocus
-                          ? "ring-2 ring-[var(--md-sys-color-primary)] ring-inset z-10 bg-[var(--md-sys-color-primary-container)]/25"
+                          ? cellIssue
+                            ? "ring-2 ring-[var(--md-sys-color-bad)] ring-inset z-10 bg-[var(--md-sys-color-bad-container)]/40"
+                            : "ring-2 ring-[var(--md-sys-color-primary)] ring-inset z-10 bg-[var(--md-sys-color-primary-container)]/25"
                           : selected
                           ? "bg-[var(--md-sys-color-primary-container)]/40"
+                          : cellIssue
+                          ? cellIssue.severity === "error"
+                            ? "bg-[var(--md-sys-color-bad-container)]/35 ring-1 ring-inset ring-[var(--md-sys-color-bad)]/50"
+                            : "bg-[var(--md-sys-color-warn-container)]/35 ring-1 ring-inset ring-[var(--md-sys-color-warn)]/50"
                           : ""
                       } ${borderClasses}`}
                     >
@@ -1536,6 +1698,40 @@ export function DataGrid({
                             </div>
                           </div>
                         </div>
+                      ) : fieldIsUnit && isCellEditing && !readOnly ? (
+                        /* Governed Unit Picker Editing */
+                        <UnitPicker
+                          compact
+                          autoFocus
+                          label={field.label}
+                          value={editValue}
+                          units={resolvedOrgUnits}
+                          hierarchy={field.hierarchy}
+                          defaultUnitId={effectiveTable.default_unit_id}
+                          required={Boolean(
+                            field.required ||
+                              (effectiveTable.unit_field === field.name && effectiveTable.unit_required)
+                          )}
+                          error={cellIssue?.message}
+                          onChange={(nextVal) => {
+                            setEditValue(nextVal);
+                            const matched = resolveOrgUnit(nextVal, resolvedOrgUnits, field.hierarchy);
+                            if (matched || nextVal === "") {
+                              commitEdit(recordId, field, matched ? matched.id : "");
+                              setIsEditing(false);
+                            }
+                          }}
+                          onBlur={() => {
+                            if (!isCancellingRef.current) {
+                              commitEdit(recordId, field, editValue);
+                            }
+                            setIsEditing(false);
+                          }}
+                          onEscape={() => {
+                            isCancellingRef.current = true;
+                            setIsEditing(false);
+                          }}
+                        />
                       ) : isCellEditing && !readOnly ? (
                         /* Text, Email, Phone, Url, Number, Currency, Percent, Date */
                         <input
@@ -1730,7 +1926,7 @@ export function DataGrid({
                         <GridButton appSlug={appSlug} recordId={String(recordId)} field={field.name} label={field.label} />
                       ) : (
                         /* Non-editing display */
-                        <div className="flex items-center justify-between text-[var(--md-sys-color-on-surface)] min-h-[1.25rem]">
+                        <div className="flex items-center justify-between gap-1.5 text-[var(--md-sys-color-on-surface)] min-h-[1.25rem]">
                           {field.field_type === "MultiSelect" && cellVal !== null && cellVal !== undefined && cellVal !== "" ? (
                             <span className="flex flex-wrap gap-1">
                               {(formatCell?.(field, cellVal) ?? formatDisplayValue(field, cellVal, tables))
@@ -1743,6 +1939,13 @@ export function DataGrid({
                                     {label}
                                   </span>
                                 ))}
+                            </span>
+                          ) : fieldIsUnit && resolvedUnit ? (
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              <span className="truncate font-medium">{resolvedUnit.name}</span>
+                              <span className="shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-[var(--md-sys-color-info-container)] text-[var(--md-sys-color-on-info-container)]">
+                                {resolvedUnit.code}
+                              </span>
                             </span>
                           ) : (
                           <span
@@ -1758,6 +1961,74 @@ export function DataGrid({
                           >
                             {(formatCell?.(field, cellVal) ?? formatDisplayValue(field, cellVal, tables))}
                           </span>
+                          )}
+                          <div className="flex items-center gap-1 shrink-0">
+                            {fieldIsAuto && cellVal !== null && cellVal !== undefined && cellVal !== "" && (
+                              <span
+                                className="text-[9px] px-1.5 py-0.5 rounded-full bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                                title={`Auto-populated (${field.field_type})`}
+                              >
+                                Auto
+                              </span>
+                            )}
+                            {cellIssue && (
+                              <span
+                                role="img"
+                                aria-label={cellIssue.message}
+                                title={cellIssue.message}
+                                className={`inline-flex items-center justify-center text-[11px] font-bold ${
+                                  cellIssue.severity === "error"
+                                    ? "text-[var(--md-sys-color-bad)]"
+                                    : "text-[var(--md-sys-color-warn)]"
+                                }`}
+                              >
+                                ⚠
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      {cellIssue && isFocus && !isCellEditing && (
+                        <div
+                          role="status"
+                          data-testid={`cell-issue-popover-${recordId}-${fieldName}`}
+                          onClick={(e) => e.stopPropagation()}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          className="absolute z-40 left-0 top-full mt-1 min-w-[230px] max-w-xs rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-lowest)] shadow-[var(--md-sys-elevation-3)] p-2.5 space-y-2 text-[11px]"
+                        >
+                          <div
+                            className={`flex items-start gap-1.5 font-medium ${
+                              cellIssue.severity === "error"
+                                ? "text-[var(--md-sys-color-bad)]"
+                                : "text-[var(--md-sys-color-warn)]"
+                            }`}
+                          >
+                            <span aria-hidden="true">⚠</span>
+                            <span>{cellIssue.message}</span>
+                          </div>
+                          {cellIssue.suggestions && cellIssue.suggestions.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-1 border-t border-[var(--md-sys-color-outline-variant)]/40">
+                              {cellIssue.suggestions.map((unit) => (
+                                <button
+                                  key={unit.id}
+                                  type="button"
+                                  onClick={() => {
+                                    const batchId = pushUndoGesture([
+                                      {
+                                        recordId,
+                                        fieldName: field.name,
+                                        oldValue: cellVal,
+                                        newValue: unit.id,
+                                      },
+                                    ]);
+                                    onPatch(recordId, field.name, unit.id, batchId);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] hover:brightness-95 font-medium cursor-pointer"
+                                >
+                                  <span>Use {unit.name} ({unit.code})</span>
+                                </button>
+                              ))}
+                            </div>
                           )}
                         </div>
                       )}
