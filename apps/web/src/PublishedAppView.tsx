@@ -56,7 +56,7 @@ function ViewOpened({ app, view, onSaved }: { app: RegisteredApp; view: AppView;
       return <FormView appSlug={app.slug} view={view} fields={fields} />;
     case "kanban": {
       const field = fields.find((f) => f.name === view.config?.kanban_column_field);
-      return field ? <BoardView appSlug={app.slug} view={view} columnField={{ name: field.name, options: field.select_options ?? [] }} titleField={title} /> : <p role="alert" className="text-sm text-red-700">This board has no column field.</p>;
+      return field ? <BoardView appSlug={app.slug} view={view} columnField={{ name: field.name, options: field.select_options ?? [] }} titleField={title} /> : <p role="alert" className="text-sm text-[var(--md-sys-color-bad)]">This board has no column field.</p>;
     }
     case "calendar":
       return <CalendarView appSlug={app.slug} view={view} titleField={title} />;
@@ -136,44 +136,54 @@ export const PublishedAppView: React.FC<PublishedAppViewProps> = ({
   const open = pages.find((p) => p.id === (pageId ?? pages[0]?.id));
   const workspace = <MultiViewWorkspace app={app} onBack={() => onBackToDesk?.()} onOpenStudio={() => onOpenBuilder?.(app.slug)} />;
   return (
-    <div data-testid="published-app-runtime" className="min-h-screen bg-slate-50 dark:bg-slate-950">
+    <div data-testid="published-app-runtime" className="min-h-screen bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-on-surface)]">
       {upcomingChanges.length > 0 && (
-        <div className="px-6 pt-3">
+        <div className="px-6 pt-4">
           <UpcomingChangesBanner changes={upcomingChanges} />
         </div>
       )}
-      {onOpenIntakeForm && (
-        <div className="px-6 pt-3 flex justify-end">
-          <button
-            type="button"
-            data-testid="open-public-intake-form-btn"
-            onClick={() => onOpenIntakeForm()}
-            className="px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 text-xs font-semibold hover:bg-blue-100 cursor-pointer"
-          >
-            📋 Public Intake Form
-          </button>
-        </div>
-      )}
-      {pages.length > 0 && (
-        <div role="tablist" aria-label="Pages" className="px-6 pt-3 flex flex-wrap gap-2">
-          {pages.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              role="tab"
-              aria-selected={open?.id === p.id}
-              onClick={() => setPageId(p.id)}
-              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
-                open?.id === p.id ? "border-blue-300 bg-blue-50 text-blue-700" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-              }`}
+      {(onOpenIntakeForm || pages.length > 0) && (
+        <div className="px-6 pt-3 pb-2 flex flex-wrap items-center justify-between gap-3 bg-[var(--md-sys-color-surface-container-lowest)] border-b border-[var(--md-sys-color-outline-variant)]/40">
+          {pages.length > 0 ? (
+            <div
+              role="tablist"
+              aria-label="Pages"
+              className="inline-flex flex-wrap items-center gap-1 rounded-full bg-[var(--md-sys-color-surface-container-low)] p-1 border border-[var(--md-sys-color-outline-variant)]/40"
             >
-              {p.title}
+              {pages.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={open?.id === p.id}
+                  onClick={() => setPageId(p.id)}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-medium cursor-pointer transition-colors ${
+                    open?.id === p.id
+                      ? "m3-pill-active"
+                      : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70"
+                  }`}
+                >
+                  {p.title}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div />
+          )}
+          {onOpenIntakeForm && (
+            <button
+              type="button"
+              data-testid="open-public-intake-form-btn"
+              onClick={() => onOpenIntakeForm()}
+              className="m3-btn-tonal !py-1.5 !px-3.5 !text-xs cursor-pointer"
+            >
+              📋 Public Intake Form
             </button>
-          ))}
+          )}
         </div>
       )}
       {open?.custom ? (
-        <div className="px-6 py-4">
+        <div className="px-6 py-5">
           <PageFrame key={open.id} appSlug={app.slug} pageId={open.id} />
         </div>
       ) : open?.viewId ? (

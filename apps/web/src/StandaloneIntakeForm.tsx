@@ -151,37 +151,40 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
       f.field_type !== "Count"
   );
 
+  const fieldInputBase =
+    "w-full px-3.5 py-2.5 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] placeholder-[var(--md-sys-color-on-surface-variant)] focus:outline-none focus:border-[var(--md-sys-color-primary)] transition-colors";
+
   return (
     <div
       data-testid="standalone-intake-form-container"
-      className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200"
+      className="min-h-screen bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-on-surface)] flex flex-col font-sans transition-colors duration-200"
     >
       {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-6 py-3 flex items-center justify-between shadow-xs">
-        <div className="flex items-center gap-4">
+      <header className="sticky top-0 z-30 bg-[var(--md-sys-color-surface-container-lowest)]/95 backdrop-blur-md border-b border-[var(--md-sys-color-outline-variant)]/50 px-6 py-3.5 flex items-center justify-between gap-4 flex-wrap">
+        <div className="flex items-center gap-3.5">
           {onBackToDesk && (
             <button
               type="button"
               onClick={onBackToDesk}
-              className="text-xs font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] px-3 py-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] hover:bg-[var(--md-sys-color-surface-container-low)] cursor-pointer transition-colors"
             >
               ← Sovereign Desk
             </button>
           )}
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-bold text-slate-900 dark:text-white">{app.title}</span>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 font-bold">
+          <div className="flex items-center gap-2.5">
+            <span className="text-sm font-semibold text-[var(--md-sys-color-on-surface)]">{app.title}</span>
+            <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-medium">
               Public Intake
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <button
             type="button"
             data-testid="copy-form-url-btn"
             onClick={handleCopyLink}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition-colors cursor-pointer"
+            className="m3-btn-outlined !py-1.5 !px-3.5 !text-xs cursor-pointer"
           >
             {copiedLink ? "✓ Copied Link" : "🔗 Copy Share Link"}
           </button>
@@ -189,7 +192,7 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
             <button
               type="button"
               onClick={onOpenApp}
-              className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer"
+              className="m3-btn-filled !py-1.5 !px-4 !text-xs cursor-pointer"
             >
               Open Application →
             </button>
@@ -198,34 +201,34 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
       </header>
 
       {/* Main Full-Screen Form Canvas */}
-      <main className="flex-1 max-w-3xl w-full mx-auto px-4 py-8 flex flex-col justify-center">
+      <main className="flex-1 max-w-3xl w-full mx-auto px-4 py-10 flex flex-col justify-center">
         {submittedRecordId ? (
           /* Confirmation Card */
           <div
             data-testid="intake-confirmation-card"
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 shadow-xl text-center space-y-6 animate-fade-in"
+            className="bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/50 rounded-3xl p-8 shadow-[var(--md-sys-elevation-2)] text-center space-y-6"
           >
-            <div className="w-16 h-16 mx-auto rounded-full bg-emerald-100 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 flex items-center justify-center text-3xl font-bold">
+            <div className="w-16 h-16 mx-auto rounded-full bg-[var(--md-sys-color-ok-container)] text-[var(--md-sys-color-on-ok-container)] flex items-center justify-center text-3xl font-bold">
               ✓
             </div>
             <div>
-              <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+              <h2 className="text-xl font-semibold text-[var(--md-sys-color-on-surface)]">
                 Record saved
               </h2>
-              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              <p className="mt-2 text-xs text-[var(--md-sys-color-on-surface-variant)] max-w-md mx-auto">
                 Your entry was saved to{" "}
-                <span className="font-semibold text-slate-700 dark:text-slate-300">{activeTable.name}</span>.
+                <span className="font-semibold text-[var(--md-sys-color-on-surface)]">{activeTable.name}</span>.
               </p>
             </div>
 
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 text-left font-mono text-xs space-y-2 max-w-lg mx-auto">
-              <div className="flex justify-between items-center text-slate-500">
+            <div className="p-4 rounded-2xl bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/40 text-left font-mono text-xs space-y-2 max-w-lg mx-auto">
+              <div className="flex justify-between items-center text-[var(--md-sys-color-on-surface-variant)]">
                 <span>Record ID:</span>
-                <span className="font-bold text-slate-800 dark:text-slate-200">{submittedRecordId}</span>
+                <span className="font-semibold text-[var(--md-sys-color-on-surface)]">{submittedRecordId}</span>
               </div>
-              <div className="flex justify-between items-center text-slate-500">
+              <div className="flex justify-between items-center text-[var(--md-sys-color-on-surface-variant)]">
                 <span>Table:</span>
-                <span className="text-slate-800 dark:text-slate-200">{activeTable.name} ({activeTable.slug})</span>
+                <span className="text-[var(--md-sys-color-on-surface)]">{activeTable.name} ({activeTable.slug})</span>
               </div>
             </div>
 
@@ -234,7 +237,7 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                 type="button"
                 data-testid="submit-another-btn"
                 onClick={handleReset}
-                className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md transition-all cursor-pointer"
+                className="m3-btn-filled !py-2.5 !px-6 !text-xs cursor-pointer"
               >
                 + Submit Another Response
               </button>
@@ -242,29 +245,29 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
           </div>
         ) : (
           /* Intake Form */
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl overflow-hidden animate-fade-in">
+          <div className="bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/50 rounded-3xl shadow-[var(--md-sys-elevation-2)] overflow-hidden">
             {/* Header Banner */}
-            <div className="p-8 border-b border-slate-100 dark:border-slate-800 bg-linear-to-r from-blue-50/50 via-slate-50 to-white dark:from-blue-950/20 dark:via-slate-900 dark:to-slate-900">
-              <div className="flex items-center gap-2 text-xs font-semibold text-blue-600 dark:text-blue-400 mb-1">
+            <div className="p-8 border-b border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container-low)]">
+              <div className="flex items-center gap-2 text-xs font-medium text-[var(--md-sys-color-primary)] mb-1.5">
                 <span>{app.orgCode}</span>
                 <span>•</span>
                 <span>{app.department}</span>
               </div>
-              <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              <h1 className="text-2xl font-semibold text-[var(--md-sys-color-on-surface)] tracking-tight">
                 {activeTable.name} Intake
               </h1>
-              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              <p className="mt-2 text-xs text-[var(--md-sys-color-on-surface-variant)] leading-relaxed">
                 {activeTable.description ||
                   `Please provide the required details below to submit a new record to ${activeTable.name}.`}
               </p>
 
               {/* Table Switcher if multiple tables exist */}
               {tables.length > 1 && (
-                <div className="flex items-center gap-2 mt-6 pt-4 border-t border-slate-200/60 dark:border-slate-800">
-                  <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                <div className="flex items-center gap-2.5 mt-6 pt-4 border-t border-[var(--md-sys-color-outline-variant)]/40 flex-wrap">
+                  <span className="text-[11px] font-semibold text-[var(--md-sys-color-on-surface-variant)] uppercase tracking-wider">
                     Select Target:
                   </span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="inline-flex flex-wrap items-center gap-1 rounded-full bg-[var(--md-sys-color-surface-container-lowest)] p-1 border border-[var(--md-sys-color-outline-variant)]/40">
                     {tables.map((t) => (
                       <button
                         key={t.id}
@@ -274,10 +277,10 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                           setActiveTableId(t.id);
                           setValidationErrors({});
                         }}
-                        className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        className={`px-3.5 py-1 rounded-full text-xs font-medium transition-all cursor-pointer ${
                           t.id === activeTable.id
-                            ? "bg-blue-600 text-white shadow-xs font-bold"
-                            : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                            ? "m3-pill-active"
+                            : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70"
                         }`}
                       >
                         {t.name}
@@ -290,13 +293,16 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
 
             {/* Validation Notice */}
             {Object.keys(validationErrors).length > 0 && (
-              <div className="mx-8 mt-6 p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs">
+              <div className="mx-8 mt-6 p-4 rounded-2xl bg-[var(--md-sys-color-bad-container)] border border-[var(--md-sys-color-bad)]/30 text-[var(--md-sys-color-on-bad-container)] text-xs font-medium">
                 Please complete all required fields indicated below before submitting.
               </div>
             )}
 
             {submitError && (
-              <div role="alert" className="mx-8 mt-6 p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs">
+              <div
+                role="alert"
+                className="mx-8 mt-6 p-4 rounded-2xl bg-[var(--md-sys-color-bad-container)] border border-[var(--md-sys-color-bad)]/30 text-[var(--md-sys-color-on-bad-container)] text-xs font-medium"
+              >
                 The record was not saved. {submitError}
               </div>
             )}
@@ -307,6 +313,7 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
               onSubmit={handleSubmit}
               className="p-8 space-y-6 text-xs"
             >
+              <div className="rounded-2xl bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/40 p-6 space-y-5">
               {editableFields.map((field) => {
                 const hasError = !!validationErrors[field.name];
                 const value = formData[field.name];
@@ -314,11 +321,11 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                 return (
                   <div key={field.name} className="space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <label className="font-semibold text-slate-800 dark:text-slate-200 text-xs">
+                      <label className="font-medium text-[var(--md-sys-color-on-surface)] text-xs">
                         {field.label}
-                        {field.required && <span className="text-red-500 ml-0.5">*</span>}
+                        {field.required && <span className="text-[var(--md-sys-color-bad)] ml-0.5">*</span>}
                       </label>
-                      <span className="text-[10px] text-slate-400 font-mono">
+                      <span className="text-[10px] text-[var(--md-sys-color-on-surface-variant)] font-mono">
                         {field.field_type}
                       </span>
                     </div>
@@ -332,10 +339,8 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                         value={value || ""}
                         onChange={(e) => handleInputChange(field.name, e.target.value)}
                         placeholder={`Enter ${field.label.toLowerCase()}...`}
-                        className={`w-full px-3.5 py-2.5 rounded-xl border bg-white dark:bg-slate-850 text-slate-900 dark:text-white focus:outline-blue-500 transition-colors ${
-                          hasError
-                            ? "border-red-400 dark:border-red-600 ring-1 ring-red-400"
-                            : "border-slate-300 dark:border-slate-700"
+                        className={`${fieldInputBase} ${
+                          hasError ? "!border-[var(--md-sys-color-bad)] ring-1 ring-[var(--md-sys-color-bad)]" : ""
                         }`}
                       />
                     ) : field.field_type === "Email" ? (
@@ -346,7 +351,7 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                         value={value || ""}
                         onChange={(e) => handleInputChange(field.name, e.target.value)}
                         placeholder="e.g. name@university.edu"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-850 text-slate-900 dark:text-white focus:outline-blue-500"
+                        className={fieldInputBase}
                       />
                     ) : field.field_type === "Phone" ? (
                       <input
@@ -356,7 +361,7 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                         value={value || ""}
                         onChange={(e) => handleInputChange(field.name, e.target.value)}
                         placeholder="e.g. +1 (555) 019-2834"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-850 text-slate-900 dark:text-white focus:outline-blue-500"
+                        className={fieldInputBase}
                       />
                     ) : field.field_type === "Url" ? (
                       <input
@@ -366,14 +371,14 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                         value={value || ""}
                         onChange={(e) => handleInputChange(field.name, e.target.value)}
                         placeholder="https://..."
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-850 text-slate-900 dark:text-white focus:outline-blue-500"
+                        className={fieldInputBase}
                       />
                     ) : field.field_type === "Number" ||
                       field.field_type === "Currency" ||
                       field.field_type === "Percent" ? (
                       <div className="relative">
                         {field.field_type === "Currency" && (
-                          <span className="absolute left-3.5 top-2.5 text-slate-400 font-semibold">$</span>
+                          <span className="absolute left-3.5 top-2.5 text-[var(--md-sys-color-on-surface-variant)] font-semibold">$</span>
                         )}
                         <input
                           type="number"
@@ -382,16 +387,14 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                           value={value ?? ""}
                           onChange={(e) => handleInputChange(field.name, e.target.value === "" ? "" : Number(e.target.value))}
                           placeholder="0"
-                          className={`w-full py-2.5 rounded-xl border bg-white dark:bg-slate-850 text-slate-900 dark:text-white focus:outline-blue-500 transition-colors ${
-                            field.field_type === "Currency" ? "pl-8 pr-3.5" : "px-3.5"
+                          className={`${fieldInputBase} ${
+                            field.field_type === "Currency" ? "!pl-8" : ""
                           } ${
-                            hasError
-                              ? "border-red-400 dark:border-red-600 ring-1 ring-red-400"
-                              : "border-slate-300 dark:border-slate-700"
+                            hasError ? "!border-[var(--md-sys-color-bad)] ring-1 ring-[var(--md-sys-color-bad)]" : ""
                           }`}
                         />
                         {field.field_type === "Percent" && (
-                          <span className="absolute right-3.5 top-2.5 text-slate-400 font-semibold">%</span>
+                          <span className="absolute right-3.5 top-2.5 text-[var(--md-sys-color-on-surface-variant)] font-semibold">%</span>
                         )}
                       </div>
                     ) : field.field_type === "Date" ? (
@@ -401,7 +404,7 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                         data-testid={`field-input-${field.name}`}
                         value={value || ""}
                         onChange={(e) => handleInputChange(field.name, e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-850 text-slate-900 dark:text-white focus:outline-blue-500"
+                        className={fieldInputBase}
                       />
                     ) : field.field_type === "Select" ? (
                       <select
@@ -409,7 +412,7 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                         data-testid={`field-input-${field.name}`}
                         value={value || ""}
                         onChange={(e) => handleInputChange(field.name, e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-850 text-slate-900 dark:text-white focus:outline-blue-500 cursor-pointer"
+                        className={`${fieldInputBase} cursor-pointer`}
                       >
                         <option value="">Select an option...</option>
                         {(field.select_options || ["Under Review", "Approved", "Funded", "Archived"]).map((rawOpt) => {
@@ -432,10 +435,10 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                               type="button"
                               data-testid={`multiselect-option-${opt.label}`}
                               onClick={() => handleToggleMultiSelect(field.name, opt.id)}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                              className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-all cursor-pointer ${
                                 isSelected
-                                  ? "bg-blue-600 text-white font-bold"
-                                  : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                                  ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
+                                  : "bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/70 text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)]/70"
                               }`}
                             >
                               {isSelected ? `✓ ${opt.label}` : `+ ${opt.label}`}
@@ -451,14 +454,14 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                             type="button"
                             data-testid={`rating-star-${star}`}
                             onClick={() => handleInputChange(field.name, star)}
-                            className={`p-2 rounded-lg text-lg transition-transform cursor-pointer hover:scale-110 ${
-                              (value || 0) >= star ? "text-amber-400" : "text-slate-300 dark:text-slate-700"
+                            className={`p-2 rounded-full text-lg transition-transform cursor-pointer hover:scale-110 ${
+                              (value || 0) >= star ? "text-amber-500" : "text-[var(--md-sys-color-outline-variant)]"
                             }`}
                           >
                             ★
                           </button>
                         ))}
-                        <span className="text-xs text-slate-400 ml-2">
+                        <span className="text-xs text-[var(--md-sys-color-on-surface-variant)] ml-2">
                           {value ? `${value} / 5 stars` : "Unrated"}
                         </span>
                       </div>
@@ -470,9 +473,9 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                           data-testid={`field-input-${field.name}`}
                           checked={!!value}
                           onChange={(e) => handleInputChange(field.name, e.target.checked)}
-                          className="w-4 h-4 rounded text-blue-600 border-slate-300 dark:border-slate-700 focus:ring-blue-500 cursor-pointer"
+                          className="w-4 h-4 rounded accent-[var(--md-sys-color-primary)] cursor-pointer"
                         />
-                        <span className="text-xs text-slate-700 dark:text-slate-300">
+                        <span className="text-xs text-[var(--md-sys-color-on-surface)]">
                           {field.label} confirmed and attested
                         </span>
                       </label>
@@ -482,7 +485,7 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                         data-testid={`field-input-${field.name}`}
                         value={value || ""}
                         onChange={(e) => handleInputChange(field.name, e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-850 text-slate-900 dark:text-white focus:outline-blue-500 cursor-pointer"
+                        className={`${fieldInputBase} cursor-pointer`}
                       >
                         <option value="">Select linked record...</option>
                         {getRelationOptions(field).map((opt) => (
@@ -497,18 +500,19 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                         name={field.name}
                         value={value || ""}
                         onChange={(e) => handleInputChange(field.name, e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-850 text-slate-900 dark:text-white"
+                        className={fieldInputBase}
                       />
                     )}
 
                     {hasError && (
-                      <p className="text-[11px] text-red-500">{validationErrors[field.name]}</p>
+                      <p className="text-[11px] text-[var(--md-sys-color-bad)]">{validationErrors[field.name]}</p>
                     )}
                   </div>
                 );
               })}
+              </div>
 
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 text-[11px] leading-relaxed">
+              <div className="p-4 rounded-2xl bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/40 text-[var(--md-sys-color-on-surface-variant)] text-[11px] leading-relaxed">
                 🛡️ All data submitted through this public intake endpoint is verified against institutional NIST OSCAL baselines and authorized via Cedar policy.
               </div>
 
@@ -516,7 +520,7 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                 <button
                   type="button"
                   onClick={handleReset}
-                  className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
+                  className="m3-btn-outlined !py-2 !px-5 !text-xs cursor-pointer"
                 >
                   Clear Form
                 </button>
@@ -524,7 +528,7 @@ export const StandaloneIntakeForm: React.FC<StandaloneIntakeFormProps> = ({
                   type="submit"
                   data-testid="submit-intake-form-btn"
                   disabled={submitting}
-                  className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-md transition-all cursor-pointer"
+                  className="m3-btn-filled !py-2 !px-6 !text-xs cursor-pointer"
                 >
                   Submit Form
                 </button>

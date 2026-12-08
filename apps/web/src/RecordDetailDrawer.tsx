@@ -144,20 +144,20 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
   return (
     <div
       data-testid="record-detail-drawer"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--md-sys-color-scrim)] backdrop-blur-xs p-4"
     >
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+      <div className="bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] border border-[var(--md-sys-color-outline-variant)]/50 rounded-3xl shadow-[var(--md-sys-elevation-3)] max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden">
         {/* DRAWER HEADER */}
-        <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/70 dark:bg-slate-800/40">
-          <div className="space-y-1 flex-1 mr-4">
+        <div className="px-6 py-5 border-b border-[var(--md-sys-color-outline-variant)]/40 flex items-center justify-between bg-[var(--md-sys-color-surface-container-low)]">
+          <div className="space-y-1.5 flex-1 mr-4">
             <div className="flex items-center gap-2">
               <span
-                className="text-xs font-mono px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold"
+                className="text-xs font-mono px-2.5 py-0.5 rounded-full bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold"
                 data-testid="detail-record-id-badge"
               >
                 {activeDetailRecord.id}
               </span>
-              <span className="text-xs text-slate-400 font-medium">
+              <span className="text-xs text-[var(--md-sys-color-on-surface-variant)] font-medium">
                 in {activeTable.name}
               </span>
             </div>
@@ -172,7 +172,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                   e.target.value
                 )
               }
-              className="text-lg font-bold text-slate-900 dark:text-white bg-transparent border-b border-transparent hover:border-slate-300 focus:border-blue-500 focus:outline-none w-full py-0.5 transition-colors"
+              className="text-lg font-semibold text-[var(--md-sys-color-on-surface)] bg-transparent border-b border-transparent hover:border-[var(--md-sys-color-outline-variant)] focus:border-[var(--md-sys-color-primary)] focus:outline-none w-full py-0.5 transition-colors"
               placeholder="Untitled Record"
             />
           </div>
@@ -181,7 +181,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
               type="button"
               data-testid="detail-duplicate-btn"
               onClick={() => onDuplicateRecord(activeDetailRecord.id)}
-              className="p-1.5 text-slate-400 hover:text-emerald-600 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer text-xs"
+              className="px-3 py-1.5 text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] rounded-full border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] hover:bg-[var(--md-sys-color-surface-container-high)]/70 cursor-pointer text-xs font-medium transition-colors"
               title="Duplicate"
             >
               ⧉ Duplicate
@@ -190,7 +190,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
               type="button"
               data-testid="detail-delete-btn"
               onClick={() => onDeleteRecord(activeDetailRecord.id)}
-              className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer text-xs"
+              className="px-3 py-1.5 text-[var(--md-sys-color-bad)] hover:bg-[var(--md-sys-color-bad-container)]/60 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] cursor-pointer text-xs font-medium transition-colors"
               title="Delete"
             >
               🗑 Delete
@@ -199,7 +199,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
               type="button"
               data-testid="detail-close-btn"
               onClick={onClose}
-              className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center font-bold cursor-pointer"
+              className="w-8 h-8 rounded-full text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)] hover:bg-[var(--md-sys-color-surface-container-high)] flex items-center justify-center font-bold cursor-pointer transition-colors"
             >
               ✕
             </button>
@@ -207,7 +207,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
         </div>
 
         {viewer && appSlug && (
-          <div className="px-5 pt-3">
+          <div className="px-6 pt-3 bg-[var(--md-sys-color-surface-container-lowest)]">
             <Tabs
               ariaLabel="Record"
               selectedId={tab}
@@ -223,28 +223,39 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
         )}
 
         {/* DRAWER CONTENT */}
-        <div className="p-6 overflow-y-auto space-y-6 flex-1">
+        <div className="p-6 overflow-y-auto space-y-5 flex-1 bg-[var(--md-sys-color-surface)]">
           {holdMarker && (
-            <p role="status" className="text-xs font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded px-2 py-1">
+            <p
+              role="status"
+              className="text-xs font-semibold text-[var(--md-sys-color-on-warn-container)] bg-[var(--md-sys-color-warn-container)] border border-[var(--md-sys-color-warn)]/30 rounded-2xl px-3.5 py-2"
+            >
               {holdMarker}
             </p>
           )}
           {viewer && appSlug && tab === "history" && (
-            <RecordHistory appSlug={appSlug} recordId={activeDetailRecord.id} fields={activeTable.fields} canRestore={["owner", "admin", "editor"].includes(viewer.role)} />
+            <div className="rounded-2xl bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/40 p-4">
+              <RecordHistory appSlug={appSlug} recordId={activeDetailRecord.id} fields={activeTable.fields} canRestore={["owner", "admin", "editor"].includes(viewer.role)} />
+            </div>
           )}
           {viewer && appSlug && tab === "comments" && (
-            <RecordComments appSlug={appSlug} recordId={activeDetailRecord.id} viewerEppn={viewer.eppn} role={viewer.role} />
+            <div className="rounded-2xl bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/40 p-4">
+              <RecordComments appSlug={appSlug} recordId={activeDetailRecord.id} viewerEppn={viewer.eppn} role={viewer.role} />
+            </div>
           )}
-          {viewer && appSlug && tab === "disclosures" && <RecordDisclosures appSlug={appSlug} recordId={activeDetailRecord.id} />}
+          {viewer && appSlug && tab === "disclosures" && (
+            <div className="rounded-2xl bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/40 p-4">
+              <RecordDisclosures appSlug={appSlug} recordId={activeDetailRecord.id} />
+            </div>
+          )}
           {tab === "details" && (
           <>
           {appSlug && activeTable.fields.some((f) => f.field_type === "Button") && <RecordButtons appSlug={appSlug} recordId={activeDetailRecord.id} />}
           {/* FIELDS SECTION */}
-          <div className="space-y-4">
-            <h4 className="text-xs font-bold font-mono text-slate-400 uppercase tracking-wider">
+          <div className="rounded-2xl bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/40 p-5 space-y-4">
+            <h4 className="text-xs font-semibold text-[var(--md-sys-color-on-surface-variant)] uppercase tracking-wider">
               Record Properties
             </h4>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {activeTable.fields.map((field) => {
                 // A link field is shown in the linked records section below. A button stores nothing and is shown above.
                 if (field.field_type === "Link" || field.field_type === "Button") return null;
@@ -275,17 +286,17 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                 return (
                   <div
                     key={field.name}
-                    className={`p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-1.5 ${field.field_type === "LongText" ? "md:col-span-2" : ""}`}
+                    className={`p-3.5 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container-lowest)] space-y-2 ${field.field_type === "LongText" ? "md:col-span-2" : ""}`}
                   >
                     <div className="flex items-center justify-between">
-                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                        <span className="text-slate-400 font-mono text-[11px]">
+                      <label className="text-xs font-medium text-[var(--md-sys-color-on-surface)] flex items-center gap-1.5">
+                        <span className="text-[var(--md-sys-color-on-surface-variant)] font-mono text-[11px]">
                           {getFieldTypeIcon(field.field_type)}
                         </span>
                         <span>{field.label}</span>
                       </label>
                       {isComputed && (
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300 font-bold">
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-semibold">
                           Calculated
                         </span>
                       )}
@@ -294,7 +305,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                     {isComputed ? (
                       <div
                         data-testid={`detail-computed-${field.name}`}
-                        className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-xs text-slate-800 dark:text-slate-200"
+                        className="px-3 py-2 rounded-xl bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/40 font-mono text-xs text-[var(--md-sys-color-on-surface)]"
                       >
                         {typeof computedVal === "number"
                           ? computedVal.toLocaleString()
@@ -359,9 +370,9 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                               }
                             }
                           }}
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-white"
+                          className="w-full px-3 py-2 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)]/50 text-xs text-[var(--md-sys-color-on-surface)] focus:outline-none focus:border-[var(--md-sys-color-primary)]"
                         />
-                        <div className="flex justify-between items-center text-[10px] text-slate-400">
+                        <div className="flex justify-between items-center text-[10px] text-[var(--md-sys-color-on-surface-variant)]">
                           <span>Stored as UTC instant</span>
                           <span className="font-mono">{getUserTimezone()}</span>
                         </div>
@@ -379,7 +390,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                               e.target.checked
                             )
                           }
-                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 h-4 w-4 cursor-pointer"
+                          className="rounded accent-[var(--md-sys-color-primary)] h-4 w-4 cursor-pointer"
                         />
                       </div>
                     ) : field.field_type === "Select" ? (
@@ -393,7 +404,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                             e.target.value
                           )
                         }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-white"
+                        className="w-full px-3 py-2 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)]/50 text-xs text-[var(--md-sys-color-on-surface)] focus:outline-none focus:border-[var(--md-sys-color-primary)]"
                       >
                         {(field.select_options || [
                           "Under Review",
@@ -426,7 +437,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                             className={`text-base cursor-pointer ${
                               star <= Number(activeDetailRecord[field.name] || 0)
                                 ? "text-amber-500"
-                                : "text-slate-300 dark:text-slate-600"
+                                : "text-[var(--md-sys-color-outline-variant)]"
                             }`}
                           >
                             ★
@@ -455,7 +466,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                             v
                           );
                         }}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-white font-sans"
+                        className="w-full px-3 py-2 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-low)]/50 text-xs text-[var(--md-sys-color-on-surface)] focus:outline-none focus:border-[var(--md-sys-color-primary)] font-sans"
                       />
                     )}
                   </div>
@@ -468,13 +479,13 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
           <section
             aria-label="Row sensitivity tags"
             data-testid="record-tags-section"
-            className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800"
+            className="rounded-2xl bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/40 p-5 space-y-3"
           >
-            <h4 className="text-xs font-bold font-mono text-slate-400 uppercase tracking-wider">
+            <h4 className="text-xs font-semibold text-[var(--md-sys-color-on-surface-variant)] uppercase tracking-wider">
               Row sensitivity tags
             </h4>
             {localTags.length === 0 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <p className="text-xs text-[var(--md-sys-color-on-surface-variant)]">
                 No row tags set. Dataset floor labels still apply automatically.
               </p>
             ) : (
@@ -482,7 +493,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                 {localTags.map((tag) => (
                   <li
                     key={tag}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-0.5 text-xs font-medium text-amber-900 dark:text-amber-200"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--md-sys-color-warn-container)] px-3 py-1 text-xs font-medium text-[var(--md-sys-color-on-warn-container)]"
                   >
                     <span>{tag}</span>
                     {canEditTags && (
@@ -491,7 +502,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                         disabled={tagBusy}
                         aria-label={`Remove tag ${tag}`}
                         onClick={() => void handleRemoveTag(tag)}
-                        className="ml-0.5 rounded px-1 text-amber-700 hover:text-amber-950 dark:text-amber-300 dark:hover:text-white disabled:opacity-50 cursor-pointer"
+                        className="ml-0.5 rounded-full px-1 hover:bg-[var(--md-sys-state-hover)] disabled:opacity-50 cursor-pointer"
                       >
                         ×
                       </button>
@@ -502,11 +513,11 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
             )}
 
             {canEditTags && (
-              <div className="flex flex-wrap items-end gap-2">
+              <div className="flex flex-wrap items-end gap-2.5 pt-1">
                 <div>
                   <label
                     htmlFor="record-tag-input"
-                    className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                    className="block text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]"
                   >
                     Add sensitivity tag
                   </label>
@@ -517,14 +528,14 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                     disabled={tagBusy}
                     onChange={(e) => setTagDraft(e.target.value)}
                     placeholder="Category ID (e.g. ferpa)"
-                    className="mt-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-800 dark:text-white"
+                    className="mt-1 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-3.5 py-1.5 text-xs text-[var(--md-sys-color-on-surface)] focus:outline-none focus:border-[var(--md-sys-color-primary)]"
                   />
                 </div>
                 <button
                   type="button"
                   disabled={tagBusy || !tagDraft.trim()}
                   onClick={() => void handleAddTag()}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  className="m3-btn-tonal !py-1.5 !px-3.5 !text-xs cursor-pointer"
                 >
                   Add tag
                 </button>
@@ -536,8 +547,13 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
 
           {/* LINKED RECORDS: every link field of this table, mirror fields included */}
           {activeTable.fields.some((f) => f.field_type === "Link") && (
-            <section aria-label="Linked records" className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
-              <h4 className="text-xs font-bold font-mono text-slate-400 uppercase tracking-wider">Linked records</h4>
+            <section
+              aria-label="Linked records"
+              className="rounded-2xl bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/40 p-5 space-y-4"
+            >
+              <h4 className="text-xs font-semibold text-[var(--md-sys-color-on-surface-variant)] uppercase tracking-wider">
+                Linked records
+              </h4>
               {activeTable.fields
                 .filter((f) => f.field_type === "Link")
                 .map((field) => (
@@ -556,14 +572,14 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
           {/* REVERSE RELATIONAL SUB-TABLES */}
           <div
             data-testid="reverse-relation-section"
-            className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800"
+            className="rounded-2xl bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/40 p-5 space-y-4"
           >
-            <h4 className="text-xs font-bold font-mono text-slate-400 uppercase tracking-wider">
+            <h4 className="text-xs font-semibold text-[var(--md-sys-color-on-surface-variant)] uppercase tracking-wider">
               Reverse Relational Sub-Tables
             </h4>
 
             {reverseLinks.length === 0 ? (
-              <p className="text-xs text-slate-400 italic">
+              <p className="text-xs text-[var(--md-sys-color-on-surface-variant)] italic">
                 No other tables currently reference {activeTable.name}.
               </p>
             ) : (
@@ -571,15 +587,15 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                 {reverseLinks.map(({ table: relTable, relField, linkedRecords }) => (
                   <div
                     key={relTable.id}
-                    className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-white dark:bg-slate-900 space-y-3"
+                    className="border border-[var(--md-sys-color-outline-variant)]/40 rounded-2xl p-4 bg-[var(--md-sys-color-surface-container-lowest)] space-y-3"
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-2">
                         <span>{relTable.icon || "📑"}</span>
-                        <span className="font-bold text-xs text-slate-900 dark:text-white">
+                        <span className="font-semibold text-xs text-[var(--md-sys-color-on-surface)]">
                           Linked {relTable.name}
                         </span>
-                        <span className="text-[10px] font-mono px-2 py-0.2 rounded-full bg-purple-50 text-purple-700 dark:bg-purple-950 dark:text-purple-300 font-bold">
+                        <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)] font-semibold">
                           {linkedRecords.length} records
                         </span>
                       </div>
@@ -608,41 +624,41 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                             )
                           );
                         }}
-                        className="text-xs font-semibold text-purple-600 dark:text-purple-400 hover:underline cursor-pointer"
+                        className="m3-btn-text !py-1 !px-2.5 !text-xs cursor-pointer"
                       >
                         + Add Linked {relTable.name}
                       </button>
                     </div>
 
                     {linkedRecords.length === 0 ? (
-                      <p className="text-xs text-slate-400 italic">
+                      <p className="text-xs text-[var(--md-sys-color-on-surface-variant)] italic">
                         No linked records yet.
                       </p>
                     ) : (
-                      <div className="overflow-x-auto border border-slate-100 dark:border-slate-800 rounded-lg">
+                      <div className="overflow-x-auto border border-[var(--md-sys-color-outline-variant)]/40 rounded-xl">
                         <table className="w-full text-left text-xs">
                           <thead>
-                            <tr className="bg-slate-50 dark:bg-slate-800/60 font-mono text-[10px] text-slate-500">
+                            <tr className="bg-[var(--md-sys-color-surface-container-low)] font-mono text-[10px] text-[var(--md-sys-color-on-surface-variant)]">
                               {relTable.fields
                                 .filter((f) => f.name !== relField.name)
                                 .slice(0, 4)
                                 .map((f) => (
-                                  <th key={f.name} className="py-1.5 px-3">
+                                  <th key={f.name} className="py-2 px-3">
                                     {f.label}
                                   </th>
                                 ))}
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          <tbody className="divide-y divide-[var(--md-sys-color-outline-variant)]/30">
                             {linkedRecords.map((lr) => (
-                              <tr key={lr.id}>
+                              <tr key={lr.id} className="hover:bg-[var(--md-sys-state-hover)] transition-colors">
                                 {relTable.fields
                                   .filter((f) => f.name !== relField.name)
                                   .slice(0, 4)
                                   .map((f) => (
                                     <td
                                       key={f.name}
-                                      className="py-1.5 px-3 text-slate-700 dark:text-slate-300"
+                                      className="py-2 px-3 text-[var(--md-sys-color-on-surface)]"
                                     >
                                       {f.field_type === "Currency" ||
                                       f.name.includes("amount")
@@ -701,11 +717,14 @@ function RecordDisclosures({ appSlug, recordId }: { appSlug: string; recordId: s
   if (rows === null) return <Skeleton rows={2} />;
   if (rows.length === 0) return <EmptyState title="No disclosures" description="No release of this record's sensitive fields is on the log." />;
   return (
-    <ul aria-label="Disclosures" className="space-y-2">
+    <ul aria-label="Disclosures" className="space-y-2.5">
       {rows.map((d) => (
-        <li key={d.id} className="text-sm">
-          <p>{disclosureSentence(d)}</p>
-          {d.recipient && <p className="text-xs text-gray-600 dark:text-gray-400">To {d.recipient}</p>}
+        <li
+          key={d.id}
+          className="text-sm rounded-xl bg-[var(--md-sys-color-surface-container-lowest)] border border-[var(--md-sys-color-outline-variant)]/40 px-3.5 py-2.5"
+        >
+          <p className="text-[var(--md-sys-color-on-surface)]">{disclosureSentence(d)}</p>
+          {d.recipient && <p className="text-xs text-[var(--md-sys-color-on-surface-variant)] mt-0.5">To {d.recipient}</p>}
         </li>
       ))}
     </ul>
