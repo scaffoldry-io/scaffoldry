@@ -7,6 +7,7 @@ import { AttachmentField, type AttachedFile } from "./ui/Attachments";
 import { computeFieldValue, getFieldTypeIcon } from "./computedFields";
 import { LinkedRecords } from "./LinkedRecords";
 import { apiClient, type DisclosureEntry } from "./api";
+import { dataGovernanceApi, errorMessageOf } from "./dataGovernanceApi";
 import { RecordHistory } from "./RecordHistory";
 import { RecordComments } from "./RecordComments";
 import { RecordButtons } from "./RecordButtons";
@@ -20,7 +21,7 @@ export interface RecordDetailDrawerProps {
   /** The app the records belong to. Attachments need it to upload and download. */
   appSlug?: string;
   setTables: React.Dispatch<React.SetStateAction<AppTable[]>>;
-  onUpdateRecordField: (recordId: string, fieldName: string, value: any) => void;
+  onUpdateRecordField: (recordId: string, fieldName: string, value: any) => void | Promise<unknown>;
   onDuplicateRecord: (recordId: string) => void;
   onDeleteRecord: (recordId: string) => void;
   /** Opens another record's drawer, from a linked records section. */
@@ -50,6 +51,23 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
   const [tab, setTab] = React.useState("details");
   // Only a Platform Admin or compliance is told about a hold. Anyone else gets nothing back, and sees nothing.
   const [holdMarker, setHoldMarker] = React.useState<string | null>(null);
+  const [tagDraft, setTagDraft] = React.useState("");
+  const [tagBusy, setTagBusy] = React.useState(false);
+  const [tagError, setTagError] = React.useState<unknown>(null);
+  const [localTags, setLocalTags] = React.useState<string[]>(() =>
+    Array.isArray(activeDetailRecord?._tags)
+      ? activeDetailRecord._tags.filter((t: unknown): t is string => typeof t === "string")
+      : []
+  );
+  React.useEffect(() => {
+    setLocalTags(
+      Array.isArray(activeDetailRecord?._tags)
+        ? activeDetailRecord._tags.filter((t: unknown): t is string => typeof t === "string")
+        : []
+    );
+    setTagDraft("");
+    setTagError(null);
+  }, [selectedRecordId, activeDetailRecord?._tags]);
   React.useEffect(() => {
     let live = true;
     setHoldMarker(null);
@@ -63,6 +81,44 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
     };
   }, [appSlug, selectedRecordId]);
   if (!activeDetailRecord) return null;
+
+  const canEditTags = !viewer || ["owner", "admin", "editor"].includes(viewer.role) || Boolean(viewer.compliance);
+
+  const persistTags = async (nextTags: string[]) => {
+    setTagBusy(true);
+    setTagError(null);
+    try {
+      const normalized = [...new Set(nextTags.map((t) => t.trim()).filter(Boolean))].sort();
+      if (appSlug) {
+        const saved = await dataGovernanceApi.saveRecordTags(appSlug, activeDetailRecord.id, normalized);
+        setLocalTags(saved);
+        await Promise.resolve(onUpdateRecordField(activeDetailRecord.id, "_tags", saved));
+      } else {
+        await Promise.resolve(onUpdateRecordField(activeDetailRecord.id, "_tags", normalized));
+        setLocalTags(normalized);
+      }
+    } catch (err) {
+      setTagError(err);
+    } finally {
+      setTagBusy(false);
+    }
+  };
+
+  const handleAddTag = async () => {
+    const clean = tagDraft.trim();
+    if (!clean || tagBusy) return;
+    if (localTags.includes(clean)) {
+      setTagDraft("");
+      return;
+    }
+    await persistTags([...localTags, clean]);
+    setTagDraft("");
+  };
+
+  const handleRemoveTag = async (tag: string) => {
+    if (tagBusy) return;
+    await persistTags(localTags.filter((t) => t !== tag));
+  };
 
   const relatedTables = tables.filter((t) => t.id !== activeTable.id);
   const reverseLinks = relatedTables
@@ -407,6 +463,76 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
               })}
             </div>
           </div>
+
+          {/* ROW SENSITIVITY TAGS (_tags) */}
+          <section
+            aria-label="Row sensitivity tags"
+            data-testid="record-tags-section"
+            className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800"
+          >
+            <h4 className="text-xs font-bold font-mono text-slate-400 uppercase tracking-wider">
+              Row sensitivity tags
+            </h4>
+            {localTags.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                No row tags set. Dataset floor labels still apply automatically.
+              </p>
+            ) : (
+              <ul className="flex flex-wrap gap-2" aria-label="Current row tags">
+                {localTags.map((tag) => (
+                  <li
+                    key={tag}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-0.5 text-xs font-medium text-amber-900 dark:text-amber-200"
+                  >
+                    <span>{tag}</span>
+                    {canEditTags && (
+                      <button
+                        type="button"
+                        disabled={tagBusy}
+                        aria-label={`Remove tag ${tag}`}
+                        onClick={() => void handleRemoveTag(tag)}
+                        className="ml-0.5 rounded px-1 text-amber-700 hover:text-amber-950 dark:text-amber-300 dark:hover:text-white disabled:opacity-50 cursor-pointer"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {canEditTags && (
+              <div className="flex flex-wrap items-end gap-2">
+                <div>
+                  <label
+                    htmlFor="record-tag-input"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-400"
+                  >
+                    Add sensitivity tag
+                  </label>
+                  <input
+                    id="record-tag-input"
+                    type="text"
+                    value={tagDraft}
+                    disabled={tagBusy}
+                    onChange={(e) => setTagDraft(e.target.value)}
+                    placeholder="Category ID (e.g. ferpa)"
+                    className="mt-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-800 dark:text-white"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={tagBusy || !tagDraft.trim()}
+                  onClick={() => void handleAddTag()}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                >
+                  Add tag
+                </button>
+              </div>
+            )}
+
+            {tagError !== null && <ErrorState error={tagError} message={errorMessageOf(tagError)} />}
+          </section>
 
           {/* LINKED RECORDS: every link field of this table, mirror fields included */}
           {activeTable.fields.some((f) => f.field_type === "Link") && (
